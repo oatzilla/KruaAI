@@ -1,0 +1,115 @@
+package com.kruaai.app
+
+import com.kruaai.app.data.model.*
+import com.kruaai.app.data.seed.KruaSeedCatalog
+import com.kruaai.app.engine.ChefMathEngine
+import com.kruaai.app.updater.KruaGitHubUpdater
+import org.junit.Assert.*
+import org.junit.Test
+
+class KruaCoreTest {
+
+    @Test
+    fun seedCatalogHasAtLeast40ValidDeliciousRecipesAnd100MarketPrices() {
+        val recipes = KruaSeedCatalog.popularRecipes()
+        val prices = KruaSeedCatalog.defaultMarketPrices()
+
+        assertTrue("Expected >= 40 recipes, got ${recipes.size}", recipes.size >= 40)
+        assertTrue("Expected >= 100 market prices, got ${prices.size}", prices.size >= 100)
+
+        val validPhotoKeys = setOf(
+            "dish_thai_stirfry", "dish_thai_soup", "dish_thai_curry",
+            "dish_thai_salad", "dish_thai_noodle", "dish_japanese", "dish_korean", "dish_western"
+        )
+        val ids = mutableSetOf<String>()
+        recipes.forEach { r ->
+            assertTrue("Duplicate recipe id ${r.id}", ids.add(r.id))
+            assertTrue("Recipe ${r.id} missing ingredients", r.ingredients.size >= 4)
+            assertTrue("Recipe ${r.id} missing steps", r.steps.size >= 2)
+            assertTrue("Invalid photoKey ${r.photoKey} on ${r.id}", r.photoKey in validPhotoKeys)
+        }
+    }
+
+    @Test
+    fun nonLinearSeasoningCurveDampensSaltinessForLargeBatches() {
+        val kaprao = KruaSeedCatalog.popularRecipes().first { it.id == "th_kaprao_pork" }
+        val pricesMap = KruaSeedCatalog.defaultMarketPrices().associateBy { it.name.lowercase() }
+
+        // Base is 2 servings. Scale to 4 people × 2 meals = 8 servings (4x multiplier)
+        val scaled = ChefMathEngine.scaleRecipe(kaprao, people = 4, meals = 2, pricesMap = pricesMap)
+        assertEquals(4.0, scaled.rawMultiplier, 0.001)
+        assertNotNull("Expected chef seasoning adjustment note for 4x batch", scaled.seasoningAdjustedNote)
+
+        val pork = scaled.ingredients.first { it.original.name == "หมูสับ" }
+        val fishSauce = scaled.ingredients.first { it.original.name == "น้ำปลา" }
+
+        // Pork scales linearly: 250g * 4 = 1000g
+        assertEquals(1000.0, pork.scaledAmount, 0.1)
+        assertFalse(pork.wasDampened)
+
+        // Fish sauce dampens: 1.0 * (1 + (4 - 1) * 0.82) = 3.46 tbsp (< 4.0)
+        assertEquals(3.46, fishSauce.scaledAmount, 0.05)
+        assertTrue(fishSauce.wasDampened)
+        assertTrue("Total cost should be positive", scaled.totalCostThb > 0.0)
+        assertTrue("To-buy cost should be <= total cost (pantry staples deducted)", scaled.toBuyCostThb <= scaled.totalCostThb)
+    }
+
+    @Test
+    fun reverseIngredientAnchorRecalculatesEntireDish() {
+        val kaprao = KruaSeedCatalog.popularRecipes().first { it.id == "th_kaprao_pork" }
+        val porkIng = kaprao.ingredients.first { it.name == "หมูสับ" } // base = 250g
+        val pricesMap = KruaSeedCatalog.defaultMarketPrices().associateBy { it.name.lowercase() }
+
+        // User only has 125g minced pork -> half the recipe!
+        val scaled = ChefMathEngine.scaleRecipe(
+            recipe = kaprao,
+            people = 2,
+            meals = 1,
+            pricesMap = pricesMap,
+            anchorIngredientId = porkIng.id,
+            anchorAmount = 125.0
+        )
+
+        assertEquals(0.5, scaled.rawMultiplier, 0.001)
+        assertEquals(1.0, scaled.totalServings, 0.01)
+        assertNotNull(scaled.reverseAnchorName)
+        val eggs = scaled.ingredients.first { it.original.name == "ไข่ไก่" }
+        assertEquals(1.0, eggs.scaledAmount, 0.01)
+    }
+
+    @Test
+    fun shoppingListAggregatorCombinesMatchingIngredientsAcrossRecipes() {
+        val pricesMap = KruaSeedCatalog.defaultMarketPrices().associateBy { it.name.lowercase() }
+        val kaprao = KruaSeedCatalog.popularRecipes().first { it.id == "th_kaprao_pork" }
+        val omelette = KruaSeedCatalog.popularRecipes().first { it.id == "th_pork_omelette" }
+
+        val b1 = ChefMathEngine.scaleRecipe(kaprao, 2, 1, pricesMap)
+        val b2 = ChefMathEngine.scaleRecipe(omelette, 2, 1, pricesMap)
+
+        val list1 = ChefMathEngine.mergeIntoShoppingList(emptyList(), b1)
+        val list2 = ChefMathEngine.mergeIntoShoppingList(list1, b2)
+
+        // Minced pork: 250g + 120g = 370g combined cleanly!
+        val combinedPork = list2.first { it.name == "หมูสับ" }
+        assertEquals(370.0, combinedPork.neededAmount, 0.1)
+        assertTrue(combinedPork.sourceRecipes.contains(kaprao.title))
+        assertTrue(combinedPork.sourceRecipes.contains(omelette.title))
+    }
+
+    @Test
+    fun kitchenFractionFormattingProducesFriendlyThaiUnits() {
+        assertEquals("½ ช้อนโต๊ะ", KruaFormat.formatQty(0.5, "ช้อนโต๊ะ"))
+        assertEquals("1½ ช้อนโต๊ะ", KruaFormat.formatQty(1.5, "ช้อนโต๊ะ"))
+        assertEquals("¼ ช้อนชา", KruaFormat.formatQty(0.25, "ช้อนชา"))
+        assertEquals("250 กรัม", KruaFormat.formatQty(248.0, "กรัม"))
+    }
+
+    @Test
+    fun githubUpdaterVersionComparisonWorks() {
+        assertTrue(KruaGitHubUpdater.isNewerVersion("1.0.0", "1.0.1"))
+        assertTrue(KruaGitHubUpdater.isNewerVersion("1.0.0", "1.1.0"))
+        assertTrue(KruaGitHubUpdater.isNewerVersion("1.2.3", "2.0.0"))
+        assertFalse(KruaGitHubUpdater.isNewerVersion("1.0.0", "1.0.0"))
+        assertFalse(KruaGitHubUpdater.isNewerVersion("1.2.0", "1.1.9"))
+    }
+}

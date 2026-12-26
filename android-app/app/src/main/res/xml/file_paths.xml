@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="dish_photos" path="dishes/" />
+    <cache-path name="camera_cache" path="camera/" />
+    <cache-path name="updates_cache" path="updates/" />
+</paths>
