@@ -297,6 +297,7 @@ $RECIPE_JSON_SCHEMA_HINT
                 .post(payloadStr.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
 
+            var foundAnswer: String? = null
             client.newCall(req).execute().use { resp ->
                 val bodyStr = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
@@ -304,7 +305,6 @@ $RECIPE_JSON_SCHEMA_HINT
                         JSONObject(bodyStr).optJSONObject("error")?.optString("message")
                     }.getOrNull() ?: "HTTP ${resp.code}"
                     lastError = errMsg
-                    // Fallback to next model on 404 (deprecated/unavailable model) or 429/503 transient capacity
                     if (resp.code == 404 || resp.code == 429 || resp.code == 503) {
                         return@use
                     }
@@ -324,9 +324,13 @@ $RECIPE_JSON_SCHEMA_HINT
                         if (t.isNotBlank()) answerText = t
                     }
                 }
-                if (answerText.isNotBlank()) return answerText
-                lastError = "Gemini ไม่ได้ส่งข้อความกลับมา"
+                if (answerText.isNotBlank()) {
+                    foundAnswer = answerText
+                } else {
+                    lastError = "Gemini ไม่ได้ส่งข้อความกลับมา"
+                }
             }
+            if (foundAnswer != null) return foundAnswer!!
         }
         throw IllegalStateException(lastError)
     }
@@ -596,7 +600,7 @@ $catalogLines
     }
 
     private fun fetchYouTubeViaInnertube(videoId: String): ExtractedWebRecipeData? {
-        return runCatching {
+        return try {
             val bodyJson = JSONObject().apply {
                 put("context", JSONObject().put("client", JSONObject().apply {
                     put("clientName", "ANDROID")
@@ -612,11 +616,13 @@ $catalogLines
                 .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
 
-            val playerJson = client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                JSONObject(resp.body?.string().orEmpty())
+            var playerJson: JSONObject? = null
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    playerJson = JSONObject(resp.body?.string().orEmpty())
+                }
             }
-            val vd = playerJson.optJSONObject("videoDetails") ?: return@runCatching null
+            val vd = playerJson?.optJSONObject("videoDetails") ?: return null
             val title = vd.optString("title", "").trim()
             val author = vd.optString("author", "").trim()
             val desc = vd.optString("shortDescription", "").trim()
@@ -629,7 +635,7 @@ $catalogLines
 
             // Fetch spoken transcript (prefer Thai 'th', else first available caption track)
             var transcript = ""
-            val tracks = playerJson.optJSONObject("captions")
+            val tracks = playerJson?.optJSONObject("captions")
                 ?.optJSONObject("playerCaptionsTracklistRenderer")
                 ?.optJSONArray("captionTracks")
             if (tracks != null && tracks.length() > 0) {
@@ -646,7 +652,7 @@ $catalogLines
                     chosenUrl = tracks.getJSONObject(0).optString("baseUrl")
                 }
                 if (!chosenUrl.isNullOrBlank()) {
-                    runCatching {
+                    try {
                         val capReq = Request.Builder()
                             .url(chosenUrl)
                             .header("User-Agent", "Mozilla/5.0 (Linux; Android 15)")
@@ -656,6 +662,7 @@ $catalogLines
                                 transcript = parseTimedTextXml(cr.body?.string().orEmpty()).take(7000)
                             }
                         }
+                    } catch (_: Exception) {
                     }
                 }
             }
@@ -686,15 +693,17 @@ $catalogLines
                 sourceLabel = label,
                 hasRichRecipeContent = hasDesc || hasTranscript
             )
-        }.getOrNull()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun fetchWebOrVideoMetadata(url: String): ExtractedWebRecipeData {
         // 1. Dedicated High-Fidelity YouTube Extractor (Description + Spoken Captions!)
-        extractYouTubeVideoId(url)?.let { videoId ->
-            fetchYouTubeViaInnertube(videoId)?.let { ytData ->
-                if (ytData.content.isNotBlank()) return ytData
-            }
+        val directYtId = extractYouTubeVideoId(url)
+        if (directYtId != null) {
+            val ytData = fetchYouTubeViaInnertube(directYtId)
+            if (ytData != null && ytData.content.isNotBlank()) return ytData
         }
 
         val ua = "Mozilla/5.0 (Linux; Android 15; SM-S948B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -705,7 +714,7 @@ $catalogLines
 
         // 2. TikTok oEmbed for caption & thumbnail
         if (url.contains("tiktok.com", true)) {
-            runCatching {
+            try {
                 val enc = URLEncoder.encode(url, "UTF-8")
                 val oembedReq = Request.Builder()
                     .url("https://www.tiktok.com/oembed?url=$enc")
@@ -725,26 +734,34 @@ $catalogLines
                         labels += "TikTok"
                     }
                 }
+            } catch (_: Exception) {
             }
         }
 
         // 3. Full Webpage HTML Fetch (up to 1.5MB so JSON-LD & __NEXT_DATA__ are never truncated!)
-        runCatching {
+        var redirectedYoutubeData: ExtractedWebRecipeData? = null
+        try {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", ua)
                 .header("Accept-Language", "th-TH,th;q=0.9,en-US;q=0.8,en;q=0.7")
                 .build()
+            var html = ""
+            var finalUrl = url
             client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return@use
-                val html = r.body?.string().orEmpty().take(1_500_000)
-
-                // If redirected to YouTube (e.g. via shortener), run YouTube extractor!
-                val finalUrl = r.request.url.toString()
-                extractYouTubeVideoId(finalUrl)?.let { ytId ->
-                    fetchYouTubeViaInnertube(ytId)?.let { return it }
+                if (r.isSuccessful) {
+                    finalUrl = r.request.url.toString()
+                    html = r.body?.string().orEmpty().take(1_500_000)
                 }
+            }
 
+            // If redirected to YouTube (e.g. via shortener), run YouTube extractor cleanly outside .use!
+            val redirectedYtId = extractYouTubeVideoId(finalUrl)
+            if (redirectedYtId != null) {
+                redirectedYoutubeData = fetchYouTubeViaInnertube(redirectedYtId)
+            }
+
+            if (redirectedYoutubeData == null && html.isNotBlank()) {
                 Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                     .find(html)?.groupValues?.getOrNull(1)?.let {
                         val cleanTitle = unescapeHtmlEntities(it).replace(Regex("\\s+"), " ").trim()
@@ -818,7 +835,10 @@ $catalogLines
                     }
                 }
             }
+        } catch (_: Exception) {
         }
+
+        if (redirectedYoutubeData != null) return redirectedYoutubeData!!
 
         val finalLabel = labels.distinct().joinToString(" + ").ifBlank { "ลิงก์ภายนอก" }
         return ExtractedWebRecipeData(
@@ -977,16 +997,19 @@ $catalogLines
                 } ?: continue
 
                 val imgReq = Request.Builder().url(imgUrl).header("User-Agent", ua).build()
+                var savedPath: String? = null
                 client.newCall(imgReq).execute().use { r ->
-                    if (!r.isSuccessful) return@use
-                    val bytes = r.body?.bytes() ?: return@use
-                    if (bytes.size > 4000) {
-                        val dir = File(context.filesDir, "dishes").apply { mkdirs() }
-                        val outFile = File(dir, "ai_photo_${recipeId}.jpg")
-                        outFile.writeBytes(bytes)
-                        return outFile.absolutePath
+                    if (r.isSuccessful) {
+                        val bytes = r.body?.bytes()
+                        if (bytes != null && bytes.size > 4000) {
+                            val dir = File(context.filesDir, "dishes").apply { mkdirs() }
+                            val outFile = File(dir, "ai_photo_${recipeId}.jpg")
+                            outFile.writeBytes(bytes)
+                            savedPath = outFile.absolutePath
+                        }
                     }
                 }
+                if (savedPath != null) return savedPath
             } catch (_: Exception) {
                 // Silent fallback to category studio photo
             }
