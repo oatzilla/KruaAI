@@ -153,6 +153,23 @@ class KruaCoreTest {
     }
 
     @Test
+    fun linkExtractorParsesYoutubeIdsCaptionsAndMetaTagsAccurately() {
+        assertEquals("noQTuNaSItI", com.kruaai.app.ai.GeminiChefEngine.extractYouTubeVideoId("https://www.youtube.com/watch?v=noQTuNaSItI&t=12s"))
+        assertEquals("noQTuNaSItI", com.kruaai.app.ai.GeminiChefEngine.extractYouTubeVideoId("https://youtu.be/noQTuNaSItI?si=abc"))
+        assertEquals("noQTuNaSItI", com.kruaai.app.ai.GeminiChefEngine.extractYouTubeVideoId("https://youtube.com/shorts/noQTuNaSItI"))
+        assertNull(com.kruaai.app.ai.GeminiChefEngine.extractYouTubeVideoId("https://www.wongnai.com/recipes/test"))
+
+        val xml = """<timedtext format="3"><body><p t="0">ใส่หมูสับ 200 กรัม</p><p t="1000"><s>น้ำปลา</s> <s>1 ช้อนโต๊ะ</s></p><p t="2000">[Music]</p></body></timedtext>"""
+        val transcript = com.kruaai.app.ai.GeminiChefEngine.parseTimedTextXml(xml)
+        assertTrue(transcript.contains("ใส่หมูสับ 200 กรัม"))
+        assertTrue(transcript.contains("น้ำปลา"))
+        assertFalse(transcript.contains("[Music]"))
+
+        val htmlReversedMeta = """<meta content="สูตรกะเพราหมูสับพริกแห้ง" property="og:description">"""
+        assertEquals("สูตรกะเพราหมูสับพริกแห้ง", com.kruaai.app.ai.GeminiChefEngine.extractMetaTag(htmlReversedMeta, "og:description"))
+    }
+
+    @Test
     fun githubUpdaterVersionComparisonWorks() {
         assertTrue(KruaGitHubUpdater.isNewerVersion("1.0.0", "1.0.1"))
         assertTrue(KruaGitHubUpdater.isNewerVersion("1.0.0", "1.1.0"))

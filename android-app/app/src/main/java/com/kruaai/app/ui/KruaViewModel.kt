@@ -47,6 +47,8 @@ data class KruaUiState(
     val aiBusy: Boolean = false,
     val aiGeneratedRecipe: Recipe? = null,
     val aiStatusText: String? = null,
+    val aiExtractedPreview: String = "",
+    val aiLowContentWarning: Boolean = false,
     val aiMissingKeyPrompt: Boolean = false,
     val pantrySuggestion: PantrySuggestionResult? = null,
     val pantryPhotoPath: String? = null,
@@ -443,7 +445,9 @@ class KruaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _ui.value = _ui.value.copy(
                 aiBusy = true,
-                aiStatusText = "กำลังดึงข้อมูลและถอดสูตรด้วย Gemini AI...",
+                aiStatusText = "กำลังดึงคำบรรยาย/ซับไตเติล/เนื้อหาสูตรต้นฉบับจากลิงก์...",
+                aiExtractedPreview = "",
+                aiLowContentWarning = false,
                 aiMissingKeyPrompt = false
             )
             when (val res = GeminiChefEngine.importRecipeFromUrlOrText(app, _ui.value.geminiApiKey, rawInput, _ui.value.defaultPeople)) {
@@ -451,7 +455,9 @@ class KruaViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.value = _ui.value.copy(
                         aiBusy = false,
                         aiGeneratedRecipe = res.recipe,
-                        aiStatusText = res.note
+                        aiStatusText = res.note,
+                        aiExtractedPreview = res.extractedPreview,
+                        aiLowContentWarning = res.lowContentWarning
                     )
                 }
                 is AiRecipeResult.Error -> {

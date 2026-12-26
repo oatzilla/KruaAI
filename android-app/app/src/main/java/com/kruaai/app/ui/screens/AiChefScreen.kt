@@ -457,15 +457,41 @@ fun AiChefScreen(
             }
         }
 
-        // Status / Error message
+        // Status / Error / Source Fidelity banner
         ui.aiStatusText?.let { status ->
             item {
+                var showRawPreview by remember(ui.aiExtractedPreview) { mutableStateOf(false) }
+                val bgColor = if (ui.aiLowContentWarning) KruaSaffronBg else MaterialTheme.colorScheme.surfaceVariant
+                val fgColor = if (ui.aiLowContentWarning) Color(0xFF78350F) else MaterialTheme.colorScheme.onSurfaceVariant
                 Surface(
                     shape = KruaChipShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = bgColor,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            status,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (ui.aiLowContentWarning) FontWeight.Bold else FontWeight.Medium,
+                            color = fgColor
+                        )
+                        if (ui.aiExtractedPreview.isNotBlank()) {
+                            Text(
+                                if (showRawPreview) "ซ่อนข้อมูลต้นฉบับที่ดึงได้ ▲" else "🔍 ดูข้อมูลต้นฉบับที่ดึงได้จากลิงก์ ▼",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable { showRawPreview = !showRawPreview }
+                            )
+                            if (showRawPreview) {
+                                Text(
+                                    ui.aiExtractedPreview,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fgColor.copy(alpha = 0.9f)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

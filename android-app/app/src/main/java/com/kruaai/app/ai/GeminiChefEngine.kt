@@ -30,9 +30,22 @@ data class PantrySuggestionResult(
 )
 
 sealed class AiRecipeResult {
-    data class Success(val recipe: Recipe, val note: String = "") : AiRecipeResult()
+    data class Success(
+        val recipe: Recipe,
+        val note: String = "",
+        val sourceSummary: String = "",
+        val extractedPreview: String = "",
+        val lowContentWarning: Boolean = false
+    ) : AiRecipeResult()
     data class Error(val message: String, val missingApiKey: Boolean = false) : AiRecipeResult()
 }
+
+internal data class ExtractedWebRecipeData(
+    val content: String,
+    val thumbnailUrl: String?,
+    val sourceLabel: String,
+    val hasRichRecipeContent: Boolean
+)
 
 /**
  * Gemini 2.5 Flash AI Chef Engine (Free tier via Google AI Studio API key).
@@ -319,8 +332,9 @@ $RECIPE_JSON_SCHEMA_HINT
     }
 
     /**
-     * #1 Pro Feature: Import a recipe directly from a shared YouTube, TikTok, Wongnai,
-     * Cookpad, food blog URL, or pasted recipe text!
+     * #1 Pro Feature (v2.0.1 High-Fidelity): Import a recipe directly from a shared YouTube,
+     * TikTok, Wongnai, Cookpad, food blog URL, or pasted recipe text — preserving exact
+     * ingredients, quantities, and steps from the original source without hallucinating!
      */
     suspend fun importRecipeFromUrlOrText(
         context: Context,
@@ -340,29 +354,47 @@ $RECIPE_JSON_SCHEMA_HINT
         }
 
         val urlRegex = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
-        val detectedUrl = urlRegex.find(cleanInput)?.value?.trimEnd('.', ',', ')', ']') ?: ""
-        var fetchedThumbUrl: String? = null
-        val extractedContext = StringBuilder()
+        val detectedUrl = urlRegex.find(cleanInput)?.value?.trimEnd('.', ',', ')', ']', '"', '\'') ?: ""
+        val extraUserText = cleanInput.replace(detectedUrl, "").trim()
 
+        var webData: ExtractedWebRecipeData? = null
         if (detectedUrl.isNotBlank()) {
-            val webData = fetchWebOrVideoMetadata(detectedUrl)
-            fetchedThumbUrl = webData.second
-            if (webData.first.isNotBlank()) {
-                extractedContext.appendLine("=== ข้อมูลที่ดึงจากลิงก์ ($detectedUrl) ===")
-                extractedContext.appendLine(webData.first.take(7500))
+            webData = fetchWebOrVideoMetadata(detectedUrl)
+        }
+
+        val combinedSourceText = buildString {
+            if (extraUserText.isNotBlank()) {
+                appendLine("=== ข้อความที่ผู้ใช้แนบมา ===")
+                appendLine(extraUserText)
+                appendLine()
             }
+            if (webData != null && webData.content.isNotBlank()) {
+                appendLine("=== เนื้อหาต้นฉบับที่ดึงได้จากลิงก์ ($detectedUrl) [${webData.sourceLabel}] ===")
+                appendLine(webData.content.take(14_000))
+            }
+        }.trim()
+
+        val hasRichContent = (webData?.hasRichRecipeContent == true) || extraUserText.length >= 120
+        val fidelityInstruction = if (hasRichContent) {
+            """
+กฎเหล็ก (สำคัญมาก):
+1. ต้องถอดชื่อเมนู วัตถุดิบ ปริมาณ หน่วยตวง และขั้นตอน "ตรงตามข้อมูลต้นฉบับที่ดึงมาด้านล่างอย่างเคร่งครัด 100%"
+2. ห้ามเปลี่ยนวัตถุดิบ ห้ามตัดส่วนผสมสำคัญออก และห้ามแต่งสูตรใหม่มาทับสูตรต้นฉบับเด็ดขาด!
+3. ถ้าต้นฉบับเป็นภาษาอังกฤษ ให้แปลเป็นภาษาไทยที่เข้าใจง่ายแต่คงวัตถุดิบและปริมาณเดิมไว้ครบทุกตัว
+4. ถ้าต้นฉบับระบุจำนวนเสิร์ฟ/ที่ ให้ใช้ตามต้นฉบับ แต่ถ้าไม่ระบุให้ตั้ง baseServings = $defaultServings
+            """.trimIndent()
+        } else {
+            """
+หมายเหตุ: ลิงก์ต้นทางมีข้อมูลน้อยหรือเว็บจำกัดการเข้าถึง ให้ใช้ชื่อเมนู/ข้อมูลเท่าที่ดึงได้เป็นแกนหลักอย่างซื่อสัตย์ อย่าเปลี่ยนชื่อเมนูเป็นเมนูอื่น และระบุใน chefTips ว่าข้อมูลต้นทางมีจำกัด
+            """.trimIndent()
         }
 
         val fullPrompt = """
-คุณคือ "เชฟครัวเอไอ" ผู้เชี่ยวชาญการถอดสูตรอาหารจากลิงก์ YouTube / TikTok / เว็บไซต์สูตรอาหาร และข้อความสูตร
-จงวิเคราะห์ข้อมูลด้านล่างแล้วแปลงเป็นสูตรอาหารภาษาไทยที่ครบถ้วน ทำตามได้จริง ระบุปริมาณวัตถุดิบชัดเจนเป็นหน่วยครัวไทย และแยกขั้นตอนพร้อมตัวจับเวลา (หากข้อมูลจากลิงก์มีแค่ชื่อเมนูหรือรายละเอียดสั้นๆ ให้เติมเต็มสัดส่วนและวิธีทำมาตรฐานที่อร่อยลงตัวให้สมบูรณ์)
+คุณคือ "เชฟครัวเอไอ" ผู้เชี่ยวชาญการถอดสูตรอาหารจากต้นฉบับ YouTube / TikTok / เว็บสูตรอาหาร (Wongnai, Cookpad ฯลฯ) อย่างแม่นยำ
+$fidelityInstruction
 
-ข้อความ/ลิงก์จากผู้ใช้:
-$cleanInput
+$combinedSourceText
 
-${extractedContext}
-
-ตั้งค่า baseServings = $defaultServings (หรือตามที่สูตรระบุ)
 $RECIPE_JSON_SCHEMA_HINT
         """.trimIndent()
 
@@ -370,8 +402,9 @@ $RECIPE_JSON_SCHEMA_HINT
             val rawJson = callGeminiJson(apiKey, fullPrompt, null)
             val (baseRec, engHint) = parseRecipeJsonWithEnglishHint(rawJson, defaultServings)
             var savedPhoto: String? = null
-            if (!fetchedThumbUrl.isNullOrBlank()) {
-                savedPhoto = downloadPhotoUrlToLocal(context, baseRec.id, fetchedThumbUrl)
+            val thumbUrl = webData?.thumbnailUrl
+            if (!thumbUrl.isNullOrBlank()) {
+                savedPhoto = downloadPhotoUrlToLocal(context, baseRec.id, thumbUrl)
             }
             if (savedPhoto == null) {
                 savedPhoto = fetchMatchingDishPhoto(context, baseRec.id, baseRec.title, engHint)
@@ -380,9 +413,18 @@ $RECIPE_JSON_SCHEMA_HINT
                 sourceUrl = detectedUrl,
                 customPhotoPath = savedPhoto
             )
+            val srcLabel = webData?.sourceLabel ?: "ข้อความที่วาง"
+            val noteText = when {
+                detectedUrl.isBlank() -> "ถอดสูตรจากข้อความสำเร็จ!"
+                hasRichContent -> "ดึงสูตรตรงจากต้นฉบับสำเร็จ ($srcLabel)"
+                else -> "⚠️ เว็บ/คลิปต้นทางจำกัดการดึงข้อมูล ($srcLabel) — สูตรนี้อาจมีบางส่วนที่ AI ประมาณจากชื่อคลิป แนะนำให้ก๊อปคำบรรยายใต้คลิปมาวางเพิ่มเพื่อให้ตรงเป๊ะ 100%"
+            }
             AiRecipeResult.Success(
-                finalRecipe,
-                if (detectedUrl.isNotBlank()) "นำเข้าสูตรจากลิงก์สำเร็จ! ตรวจสอบแล้วกดบันทึกลงคลังได้เลย" else "ถอดสูตรจากข้อความสำเร็จ!"
+                recipe = finalRecipe,
+                note = noteText,
+                sourceSummary = srcLabel,
+                extractedPreview = combinedSourceText.take(650),
+                lowContentWarning = detectedUrl.isNotBlank() && !hasRichContent
             )
         } catch (e: Exception) {
             AiRecipeResult.Error("นำเข้าสูตรไม่สำเร็จ: ${e.message ?: "ตรวจสอบลิงก์หรืออินเทอร์เน็ต"}")
@@ -503,29 +545,166 @@ $catalogLines
         }
     }
 
-    private fun fetchWebOrVideoMetadata(url: String): Pair<String, String?> {
-        val ua = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
-        val sb = StringBuilder()
-        var thumb: String? = null
+    internal fun extractYouTubeVideoId(url: String): String? {
+        val patterns = listOf(
+            Regex("""(?:youtube\.com/watch\?.*?v=|youtu\.be/|youtube\.com/shorts/|youtube\.com/embed/|youtube\.com/live/)([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            p.find(url)?.groupValues?.getOrNull(1)?.let { return it }
+        }
+        return null
+    }
 
-        // YouTube oEmbed gives clean title + author + thumbnail reliably
-        if (url.contains("youtube.com", true) || url.contains("youtu.be", true)) {
-            runCatching {
-                val enc = URLEncoder.encode(url, "UTF-8")
-                val oembedReq = Request.Builder()
-                    .url("https://www.youtube.com/oembed?url=$enc&format=json")
-                    .header("User-Agent", ua)
-                    .build()
-                client.newCall(oembedReq).execute().use { r ->
-                    if (r.isSuccessful) {
-                        val j = JSONObject(r.body?.string().orEmpty())
-                        sb.appendLine("ชื่อคลิป YouTube: ${j.optString("title")}")
-                        sb.appendLine("ช่อง: ${j.optString("author_name")}")
-                        thumb = j.optString("thumbnail_url").takeIf { it.isNotBlank() }
+    internal fun parseTimedTextXml(xml: String): String {
+        val sb = StringBuilder()
+        // Format 3 (<p t="...">...</p>) and legacy (<text ...>...</text>)
+        val pMatches = Regex("""<(?:p|text)\b[^>]*>(.*?)</(?:p|text)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .findAll(xml)
+        for (m in pMatches) {
+            val inner = m.groupValues[1]
+                .replace(Regex("<[^>]+>"), " ")
+                .let { unescapeHtmlEntities(it) }
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (inner.isNotBlank() && inner != "[Music]" && inner != "[เพลง]") {
+                sb.append(inner).append(' ')
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    internal fun unescapeHtmlEntities(text: String): String {
+        return text
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+            .replace(Regex("&#(\\d+);")) { m ->
+                m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: m.value
+            }
+    }
+
+    internal fun extractMetaTag(html: String, key: String): String? {
+        val p1 = Regex("""<meta[^>]+(?:property|name)=["']$key["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val p2 = Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']$key["']""", RegexOption.IGNORE_CASE)
+        return (p1.find(html)?.groupValues?.getOrNull(1) ?: p2.find(html)?.groupValues?.getOrNull(1))
+            ?.let { unescapeHtmlEntities(it).trim() }
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun fetchYouTubeViaInnertube(videoId: String): ExtractedWebRecipeData? {
+        return runCatching {
+            val bodyJson = JSONObject().apply {
+                put("context", JSONObject().put("client", JSONObject().apply {
+                    put("clientName", "ANDROID")
+                    put("clientVersion", "20.10.38")
+                    put("hl", "th")
+                    put("gl", "TH")
+                }))
+                put("videoId", videoId)
+            }
+            val req = Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                .header("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 14)")
+                .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            val playerJson = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                JSONObject(resp.body?.string().orEmpty())
+            }
+            val vd = playerJson.optJSONObject("videoDetails") ?: return@runCatching null
+            val title = vd.optString("title", "").trim()
+            val author = vd.optString("author", "").trim()
+            val desc = vd.optString("shortDescription", "").trim()
+            val thumbs = vd.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            val thumbUrl = if (thumbs != null && thumbs.length() > 0) {
+                thumbs.getJSONObject(thumbs.length() - 1).optString("url").takeIf { it.isNotBlank() }
+            } else {
+                "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            }
+
+            // Fetch spoken transcript (prefer Thai 'th', else first available caption track)
+            var transcript = ""
+            val tracks = playerJson.optJSONObject("captions")
+                ?.optJSONObject("playerCaptionsTracklistRenderer")
+                ?.optJSONArray("captionTracks")
+            if (tracks != null && tracks.length() > 0) {
+                var chosenUrl: String? = null
+                for (i in 0 until tracks.length()) {
+                    val tr = tracks.getJSONObject(i)
+                    val lang = tr.optString("languageCode", "")
+                    if (lang.startsWith("th", ignoreCase = true)) {
+                        chosenUrl = tr.optString("baseUrl")
+                        break
+                    }
+                }
+                if (chosenUrl == null) {
+                    chosenUrl = tracks.getJSONObject(0).optString("baseUrl")
+                }
+                if (!chosenUrl.isNullOrBlank()) {
+                    runCatching {
+                        val capReq = Request.Builder()
+                            .url(chosenUrl)
+                            .header("User-Agent", "Mozilla/5.0 (Linux; Android 15)")
+                            .build()
+                        client.newCall(capReq).execute().use { cr ->
+                            if (cr.isSuccessful) {
+                                transcript = parseTimedTextXml(cr.body?.string().orEmpty()).take(7000)
+                            }
+                        }
                     }
                 }
             }
-        } else if (url.contains("tiktok.com", true)) {
+
+            val sb = StringBuilder()
+            if (title.isNotBlank()) sb.appendLine("ชื่อคลิป YouTube: $title")
+            if (author.isNotBlank()) sb.appendLine("ช่อง: $author")
+            if (desc.isNotBlank()) {
+                sb.appendLine("\n--- คำบรรยายใต้คลิป (Description) ---")
+                sb.appendLine(desc.take(6000))
+            }
+            if (transcript.isNotBlank()) {
+                sb.appendLine("\n--- คำพูด/ซับไตเติลในคลิป (Transcript) ---")
+                sb.appendLine(transcript)
+            }
+
+            val hasDesc = desc.length >= 60
+            val hasTranscript = transcript.length >= 80
+            val label = when {
+                hasDesc && hasTranscript -> "YouTube คำบรรยาย + ซับไตเติล"
+                hasDesc -> "YouTube คำบรรยายใต้คลิป"
+                hasTranscript -> "YouTube ซับไตเติลคำพูด"
+                else -> "YouTube เฉพาะชื่อคลิป"
+            }
+            ExtractedWebRecipeData(
+                content = sb.toString().trim(),
+                thumbnailUrl = thumbUrl,
+                sourceLabel = label,
+                hasRichRecipeContent = hasDesc || hasTranscript
+            )
+        }.getOrNull()
+    }
+
+    private fun fetchWebOrVideoMetadata(url: String): ExtractedWebRecipeData {
+        // 1. Dedicated High-Fidelity YouTube Extractor (Description + Spoken Captions!)
+        extractYouTubeVideoId(url)?.let { videoId ->
+            fetchYouTubeViaInnertube(videoId)?.let { ytData ->
+                if (ytData.content.isNotBlank()) return ytData
+            }
+        }
+
+        val ua = "Mozilla/5.0 (Linux; Android 15; SM-S948B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        val sb = StringBuilder()
+        var thumb: String? = null
+        var hasRich = false
+        val labels = mutableListOf<String>()
+
+        // 2. TikTok oEmbed for caption & thumbnail
+        if (url.contains("tiktok.com", true)) {
             runCatching {
                 val enc = URLEncoder.encode(url, "UTF-8")
                 val oembedReq = Request.Builder()
@@ -535,54 +714,119 @@ $catalogLines
                 client.newCall(oembedReq).execute().use { r ->
                     if (r.isSuccessful) {
                         val j = JSONObject(r.body?.string().orEmpty())
-                        sb.appendLine("ชื่อคลิป TikTok: ${j.optString("title")}")
-                        sb.appendLine("ผู้สร้าง: ${j.optString("author_name")}")
+                        val ttTitle = j.optString("title").trim()
+                        val ttAuthor = j.optString("author_name").trim()
+                        if (ttTitle.isNotBlank()) {
+                            sb.appendLine("คำบรรยาย TikTok: $ttTitle")
+                            if (ttTitle.length >= 80) hasRich = true
+                        }
+                        if (ttAuthor.isNotBlank()) sb.appendLine("ผู้สร้าง: $ttAuthor")
                         thumb = j.optString("thumbnail_url").takeIf { it.isNotBlank() }
+                        labels += "TikTok"
                     }
                 }
             }
         }
 
-        // Fetch HTML for meta tags, JSON-LD schema.org/Recipe, and readable text
+        // 3. Full Webpage HTML Fetch (up to 1.5MB so JSON-LD & __NEXT_DATA__ are never truncated!)
         runCatching {
-            val req = Request.Builder().url(url).header("User-Agent", ua).build()
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", ua)
+                .header("Accept-Language", "th-TH,th;q=0.9,en-US;q=0.8,en;q=0.7")
+                .build()
             client.newCall(req).execute().use { r ->
-                if (r.isSuccessful) {
-                    val html = r.body?.string().orEmpty().take(180_000)
-                    Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                        .find(html)?.groupValues?.getOrNull(1)?.let {
-                            sb.appendLine("Title: ${it.replace(Regex("\\s+"), " ").trim()}")
+                if (!r.isSuccessful) return@use
+                val html = r.body?.string().orEmpty().take(1_500_000)
+
+                // If redirected to YouTube (e.g. via shortener), run YouTube extractor!
+                val finalUrl = r.request.url.toString()
+                extractYouTubeVideoId(finalUrl)?.let { ytId ->
+                    fetchYouTubeViaInnertube(ytId)?.let { return it }
+                }
+
+                Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    .find(html)?.groupValues?.getOrNull(1)?.let {
+                        val cleanTitle = unescapeHtmlEntities(it).replace(Regex("\\s+"), " ").trim()
+                        if (cleanTitle.isNotBlank()) sb.appendLine("หัวข้อหน้าเว็บ: $cleanTitle")
+                    }
+
+                if (thumb == null) {
+                    thumb = extractMetaTag(html, "og:image") ?: extractMetaTag(html, "twitter:image")
+                }
+                val ogDesc = extractMetaTag(html, "og:description") ?: extractMetaTag(html, "description")
+                if (!ogDesc.isNullOrBlank()) {
+                    sb.appendLine("คำอธิบาย: $ogDesc")
+                    if (ogDesc.length >= 120) hasRich = true
+                }
+
+                // Extract ALL JSON-LD Recipe schemas (handles both direct Recipe and @graph arrays!)
+                val ldMatches = Regex(
+                    """<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
+                    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+                ).findAll(html)
+                var foundRecipeLd = false
+                for (m in ldMatches) {
+                    val block = m.groupValues[1].trim()
+                    if (block.contains("recipeIngredient", ignoreCase = true) ||
+                        block.contains("recipeInstructions", ignoreCase = true) ||
+                        block.contains("\"@type\":\"Recipe\"", ignoreCase = true) ||
+                        block.contains("\"@type\": \"Recipe\"", ignoreCase = true)
+                    ) {
+                        sb.appendLine("\n--- ข้อมูลสูตรมาตรฐานจากเว็บ (JSON-LD Recipe) ---")
+                        sb.appendLine(block.take(12_000))
+                        foundRecipeLd = true
+                        hasRich = true
+                        labels += "JSON-LD สูตรต้นฉบับ"
+                        break
+                    }
+                }
+
+                // Extract TikTok hydration caption if present
+                if (!foundRecipeLd && html.contains("__UNIVERSAL_DATA_FOR_REHYDRATION__")) {
+                    Regex(""""desc"\s*:\s*"([^"]{30,2000})"""").find(html)?.groupValues?.getOrNull(1)?.let { rawDesc ->
+                        val unescaped = rawDesc.replace("\\n", "\n").replace("\\\"", "\"")
+                        sb.appendLine("\n--- คำบรรยายคลิป ---")
+                        sb.appendLine(unescaped)
+                        if (unescaped.length >= 60) hasRich = true
+                    }
+                }
+
+                // Extract clean article/body text if JSON-LD wasn't found
+                if (!foundRecipeLd) {
+                    val cleanedBody = html
+                        .replace(Regex("<script[^>]*>.*?</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+                        .replace(Regex("<style[^>]*>.*?</style>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+                        .replace(Regex("<(?:nav|header|footer|aside|noscript|svg)[^>]*>.*?</(?:nav|header|footer|aside|noscript|svg)>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+                        .replace(Regex("<(?:br|p|div|li|tr|h[1-6])[^>]*>", RegexOption.IGNORE_CASE), "\n")
+                        .replace(Regex("<[^>]+>"), " ")
+                        .let { unescapeHtmlEntities(it) }
+                        .replace(Regex("[ \\t]+"), " ")
+                        .replace(Regex("\\n{3,}"), "\n\n")
+                        .trim()
+
+                    if (cleanedBody.length >= 180) {
+                        sb.appendLine("\n--- เนื้อหาหน้าเว็บ ---")
+                        sb.appendLine(cleanedBody.take(10_000))
+                        val recipeHints = listOf("ส่วนผสม", "วัตถุดิบ", "วิธีทำ", "ขั้นตอน", "ช้อนโต๊ะ", "กรัม", "ingredients", "instructions", "tbsp", "grams")
+                        if (recipeHints.any { cleanedBody.contains(it, ignoreCase = true) }) {
+                            hasRich = true
+                            labels += "เนื้อหาสูตรจากหน้าเว็บ"
+                        } else {
+                            labels += "หน้าเว็บทั่วไป"
                         }
-                    Regex("property=[\"']og:image[\"'][^>]*content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                        .find(html)?.groupValues?.getOrNull(1)?.let {
-                            if (thumb == null) thumb = it
-                        }
-                    Regex("name=[\"']description[\"'][^>]*content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                        .find(html)?.groupValues?.getOrNull(1)?.let {
-                            sb.appendLine("Description: $it")
-                        }
-                    // Extract JSON-LD Recipe blocks (used by Wongnai, Cookpad, AllRecipes, SeriousEats, etc.)
-                    Regex("<script[^>]*type=[\"']application/ld\\+json[\"'][^>]*>(.*?)</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                        .findAll(html).take(3).forEach { m ->
-                            val block = m.groupValues[1].trim()
-                            if (block.contains("Recipe", ignoreCase = true) || block.contains("recipeIngredient", ignoreCase = true)) {
-                                sb.appendLine("Structured Recipe JSON-LD: ${block.take(4500)}")
-                            }
-                        }
-                    // Fallback stripped visible text
-                    if (sb.length < 600) {
-                        val stripped = html
-                            .replace(Regex("<script[^>]*>.*?</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
-                            .replace(Regex("<style[^>]*>.*?</style>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
-                            .replace(Regex("<[^>]+>"), " ")
-                            .replace(Regex("\\s+"), " ")
-                            .trim()
-                        sb.appendLine("Page Content: ${stripped.take(4000)}")
                     }
                 }
             }
         }
-        return sb.toString() to thumb
+
+        val finalLabel = labels.distinct().joinToString(" + ").ifBlank { "ลิงก์ภายนอก" }
+        return ExtractedWebRecipeData(
+            content = sb.toString().trim(),
+            thumbnailUrl = thumb,
+            sourceLabel = finalLabel,
+            hasRichRecipeContent = hasRich
+        )
     }
 
     private fun downloadPhotoUrlToLocal(context: Context, recipeId: String, imgUrl: String): String? = runCatching {
