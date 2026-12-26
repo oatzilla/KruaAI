@@ -178,6 +178,7 @@ private fun KruaRootScaffold(
                     ui = ui,
                     snapshot = snapshot,
                     onSaveApiKey = { vm.saveGeminiApiKey(it) },
+                    onTestApiKey = { vm.testGeminiConnection(it) },
                     onSetThemeMode = { vm.setThemeMode(it) },
                     onSetDefaultPeople = { vm.setDefaultPeople(it) },
                     onCheckUpdates = { vm.checkForUpdates(silent = false) },

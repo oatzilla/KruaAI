@@ -112,8 +112,24 @@ class KruaViewModel(application: Application) : AndroidViewModel(application) {
         _ui.value = _ui.value.copy(
             geminiApiKey = key.trim(),
             aiMissingKeyPrompt = false,
-            toastMessage = if (key.isBlank()) "ล้าง Gemini API Key แล้ว" else "บันทึก Gemini API Key เรียบร้อย! พร้อมใช้งาน AI เชฟ"
+            toastMessage = if (key.isBlank()) "ล้าง Gemini API Key แล้ว" else "บันทึก Gemini API Key เรียบร้อย! กำลังพร้อมใช้งาน AI เชฟ"
         )
+    }
+
+    fun testGeminiConnection(keyInput: String) {
+        val clean = keyInput.trim()
+        if (clean.isBlank()) {
+            showToast("กรุณาวาง Gemini API Key ก่อนทดสอบครับ")
+            return
+        }
+        repo.setGeminiApiKey(clean)
+        _ui.value = _ui.value.copy(geminiApiKey = clean, aiBusy = true)
+        viewModelScope.launch {
+            val res = GeminiChefEngine.testConnection(clean)
+            _ui.value = _ui.value.copy(aiBusy = false)
+            res.onSuccess { msg -> showToast("✅ $msg") }
+                .onFailure { err -> showToast("❌ เชื่อมต่อไม่สำเร็จ: ${err.message}") }
+        }
     }
 
     fun setThemeMode(mode: String) {

@@ -45,7 +45,13 @@ object GeminiChefEngine {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private const val MODEL = "gemini-2.5-flash"
+    // Ordered fallback chain so KruaAI stays working across new Google AI Studio keys & future updates
+    private val MODEL_CANDIDATES = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest",
+        "gemini-3.1-flash-lite"
+    )
 
     private const val RECIPE_JSON_SCHEMA_HINT = """
 ตอบเป็น JSON Object เท่านั้น (ห้ามใส่ markdown ``` หรือข้อความอื่นนอก JSON) ตามโครงสร้างนี้:
@@ -114,7 +120,7 @@ $RECIPE_JSON_SCHEMA_HINT
         try {
             val rawJson = callGeminiJson(apiKey, fullPrompt, null)
             val recipe = parseRecipeJson(rawJson, defaultServings = totalServings)
-            AiRecipeResult.Success(recipe, "สร้างสูตรโดย Gemini 2.5 Flash สำหรับ $totalServings ที่เรียบร้อยแล้ว!")
+            AiRecipeResult.Success(recipe, "สร้างสูตรโดย Gemini 3.5 Flash-Lite สำหรับ $totalServings ที่เรียบร้อยแล้ว!")
         } catch (e: Exception) {
             AiRecipeResult.Error("เรียก Gemini AI ไม่สำเร็จ: ${e.message ?: "โปรดตรวจสอบเน็ตหรือ API Key"}")
         }
@@ -253,31 +259,56 @@ $RECIPE_JSON_SCHEMA_HINT
                 }
             )
         }
+        val payloadStr = payload.toString()
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent?key=$apiKey"
-        val req = Request.Builder()
-            .url(url)
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
+        var lastError: String = "ไม่สามารถเชื่อมต่อ Gemini AI ได้"
+        for (model in MODEL_CANDIDATES) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+            val req = Request.Builder()
+                .url(url)
+                .post(payloadStr.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
 
-        client.newCall(req).execute().use { resp ->
-            val bodyStr = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                val errMsg = runCatching {
-                    JSONObject(bodyStr).optJSONObject("error")?.optString("message")
-                }.getOrNull() ?: "HTTP ${resp.code}"
-                throw IllegalStateException(errMsg)
+            client.newCall(req).execute().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val errMsg = runCatching {
+                        JSONObject(bodyStr).optJSONObject("error")?.optString("message")
+                    }.getOrNull() ?: "HTTP ${resp.code}"
+                    lastError = errMsg
+                    // Fallback to next model on 404 (deprecated/unavailable model) or 429/503 transient capacity
+                    if (resp.code == 404 || resp.code == 429 || resp.code == 503) {
+                        return@use
+                    }
+                    throw IllegalStateException(errMsg)
+                }
+                val root = JSONObject(bodyStr)
+                val respParts = root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                var answerText = ""
+                if (respParts != null) {
+                    for (i in 0 until respParts.length()) {
+                        val p = respParts.optJSONObject(i) ?: continue
+                        if (p.optBoolean("thought", false)) continue
+                        val t = p.optString("text", "")
+                        if (t.isNotBlank()) answerText = t
+                    }
+                }
+                if (answerText.isNotBlank()) return answerText
+                lastError = "Gemini ไม่ได้ส่งข้อความกลับมา"
             }
-            val root = JSONObject(bodyStr)
-            val text = root.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?.optJSONObject(0)
-                ?.optString("text")
-                .orEmpty()
-            if (text.isBlank()) throw IllegalStateException("Gemini ไม่ได้ส่งข้อความกลับมา")
-            return text
+        }
+        throw IllegalStateException(lastError)
+    }
+
+    suspend fun testConnection(apiKey: String): Result<String> = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) return@withContext Result.failure(IllegalArgumentException("กรุณาใส่ API Key ก่อนทดสอบ"))
+        runCatching {
+            val raw = callGeminiJson(apiKey.trim(), "ตอบเป็น JSON เท่านั้น: {\"status\":\"ok\",\"message\":\"เชฟ AI พร้อมทำอาหารแล้วครับ!\"}", null)
+            val obj = JSONObject(stripCodeFence(raw))
+            obj.optString("message", "เชื่อมต่อ Gemini AI สำเร็จ!")
         }
     }
 

@@ -25,6 +25,7 @@ fun KruaSettingsScreen(
     ui: KruaUiState,
     snapshot: KruaSnapshot,
     onSaveApiKey: (String) -> Unit,
+    onTestApiKey: (String) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetDefaultPeople: (Int) -> Unit,
     onCheckUpdates: () -> Unit,
@@ -65,7 +66,7 @@ fun KruaSettingsScreen(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = KruaTerracotta)
                         Text(
-                            "เชื่อมต่อ Gemini 2.5 Flash (ฟรี!)",
+                            "เชื่อมต่อ Gemini 3.5 Flash-Lite (ฟรี!)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -79,7 +80,7 @@ fun KruaSettingsScreen(
                         value = apiKeyInput,
                         onValueChange = { apiKeyInput = it },
                         label = { Text("Google AI Studio API Key") },
-                        placeholder = { Text("AIzaSy...") },
+                        placeholder = { Text("AQ... หรือ AIzaSy...") },
                         visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             IconButton(onClick = { showKey = !showKey }) {
@@ -95,14 +96,15 @@ fun KruaSettingsScreen(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
-                            onClick = { onSaveApiKey(apiKeyInput) },
+                            onClick = { onTestApiKey(apiKeyInput) },
+                            enabled = !ui.aiBusy,
                             shape = KruaChipShape,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1.2f)
                         ) {
-                            Text("บันทึก API Key", fontWeight = FontWeight.Bold)
+                            Text(if (ui.aiBusy) "กำลังทดสอบ..." else "บันทึก & ทดสอบ AI", fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(
                             onClick = {
@@ -110,7 +112,7 @@ fun KruaSettingsScreen(
                                 context.startActivity(intent)
                             },
                             shape = KruaChipShape,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(0.9f)
                         ) {
                             Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))

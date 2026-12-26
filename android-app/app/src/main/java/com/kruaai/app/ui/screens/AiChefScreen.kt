@@ -80,7 +80,7 @@ fun AiChefScreen(
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
-                    "ขับเคลื่อนด้วย Gemini 2.5 Flash (ฟรีจาก Google AI Studio) — พิมพ์เมนูที่ไม่มีในแอพ หรือถ่ายรูปของในตู้เย็นให้เชฟคิดสูตรพร้อมสัดส่วนได้เลย",
+                    "ขับเคลื่อนด้วย Gemini 3.5 Flash-Lite (ฟรีจาก Google AI Studio) — พิมพ์เมนูที่ไม่มีในแอพ หรือถ่ายรูปของในตู้เย็นให้เชฟคิดสูตรพร้อมสัดส่วนได้เลย",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
