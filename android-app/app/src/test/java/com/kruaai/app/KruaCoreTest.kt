@@ -17,16 +17,14 @@ class KruaCoreTest {
         assertTrue("Expected >= 40 recipes, got ${recipes.size}", recipes.size >= 40)
         assertTrue("Expected >= 100 market prices, got ${prices.size}", prices.size >= 100)
 
-        val validPhotoKeys = setOf(
-            "dish_thai_stirfry", "dish_thai_soup", "dish_thai_curry",
-            "dish_thai_salad", "dish_thai_noodle", "dish_japanese", "dish_korean", "dish_western"
-        )
         val ids = mutableSetOf<String>()
+        val photoKeys = mutableSetOf<String>()
         recipes.forEach { r ->
             assertTrue("Duplicate recipe id ${r.id}", ids.add(r.id))
             assertTrue("Recipe ${r.id} missing ingredients", r.ingredients.size >= 4)
             assertTrue("Recipe ${r.id} missing steps", r.steps.size >= 2)
-            assertTrue("Invalid photoKey ${r.photoKey} on ${r.id}", r.photoKey in validPhotoKeys)
+            assertEquals("Expected exact 1-to-1 dish photoKey", "dish_${r.id}", r.photoKey)
+            assertTrue("Duplicate photoKey ${r.photoKey}", photoKeys.add(r.photoKey))
         }
     }
 

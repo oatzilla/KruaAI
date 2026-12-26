@@ -69,6 +69,18 @@ class KruaRepository(
             } finally {
                 db.endTransaction()
             }
+        } else {
+            // Upgrade existing installs so every built-in recipe immediately gets its exact 1-to-1 photoKey
+            db.beginTransaction()
+            try {
+                KruaSeedCatalog.popularRecipes().forEach { recipe ->
+                    val cv = ContentValues().apply { put("photo_key", recipe.photoKey) }
+                    db.update("recipes", cv, "id = ? AND source = 'BUILTIN'", arrayOf(recipe.id))
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
         }
         refreshSnapshotLocked()
     }

@@ -1,10 +1,12 @@
 package com.kruaai.app.ui.components
 
+import android.annotation.SuppressLint
+import android.content.Context
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -16,21 +18,28 @@ import com.kruaai.app.R
 import com.kruaai.app.data.model.Recipe
 import java.io.File
 
+@SuppressLint("DiscouragedApi")
 @DrawableRes
-fun resolveDishDrawable(photoKey: String): Int = when (photoKey) {
-    "dish_thai_soup" -> R.drawable.dish_thai_soup
-    "dish_thai_curry" -> R.drawable.dish_thai_curry
-    "dish_thai_salad" -> R.drawable.dish_thai_salad
-    "dish_thai_noodle" -> R.drawable.dish_thai_noodle
-    "dish_japanese" -> R.drawable.dish_japanese
-    "dish_korean" -> R.drawable.dish_korean
-    "dish_western" -> R.drawable.dish_western
-    else -> R.drawable.dish_thai_stirfry
+fun resolveDishDrawable(context: Context, photoKey: String): Int {
+    if (photoKey.isNotBlank()) {
+        val dynamicId = context.resources.getIdentifier(photoKey, "drawable", context.packageName)
+        if (dynamicId != 0) return dynamicId
+    }
+    return when (photoKey) {
+        "dish_thai_soup" -> R.drawable.dish_thai_soup
+        "dish_thai_curry" -> R.drawable.dish_thai_curry
+        "dish_thai_salad" -> R.drawable.dish_thai_salad
+        "dish_thai_noodle" -> R.drawable.dish_thai_noodle
+        "dish_japanese" -> R.drawable.dish_japanese
+        "dish_korean" -> R.drawable.dish_korean
+        "dish_western" -> R.drawable.dish_western
+        else -> R.drawable.dish_thai_stirfry
+    }
 }
 
 /**
- * Displays either the user's own real cooked dish photo (if saved)
- * or the bundled high-res appetizing studio food photo — 100% offline-ready!
+ * Displays either the user's own real cooked dish photo / AI-fetched dish photo
+ * or the exact 1-to-1 bundled dish photograph — 100% offline-ready!
  */
 @Composable
 fun DishHeroImage(
@@ -40,7 +49,8 @@ fun DishHeroImage(
 ) {
     val context = LocalContext.current
     val customFile = recipe.customPhotoPath?.let { File(it) }?.takeIf { it.exists() }
-    val model: Any = customFile ?: resolveDishDrawable(recipe.photoKey)
+    val drawableRes = remember(recipe.photoKey) { resolveDishDrawable(context, recipe.photoKey) }
+    val model: Any = customFile ?: drawableRes
 
     Box(modifier = modifier) {
         AsyncImage(

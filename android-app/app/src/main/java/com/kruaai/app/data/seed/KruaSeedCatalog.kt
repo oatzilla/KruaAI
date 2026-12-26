@@ -204,7 +204,7 @@ object KruaSeedCatalog {
             spiceLevel = spice,
             caloriesPerServing = kcal,
             source = RecipeSource.BUILTIN,
-            photoKey = photoKey,
+            photoKey = "dish_$id",
             chefTips = chefTips,
             ingredients = ings,
             steps = steps

@@ -1,5 +1,6 @@
 package com.kruaai.app.ai
 
+import android.content.Context
 import android.util.Base64
 import com.kruaai.app.data.model.*
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -57,6 +59,7 @@ object GeminiChefEngine {
 ตอบเป็น JSON Object เท่านั้น (ห้ามใส่ markdown ``` หรือข้อความอื่นนอก JSON) ตามโครงสร้างนี้:
 {
   "title": "ชื่อเมนูภาษาไทยที่น่ากิน",
+  "englishDishName": "Standard English or Romanized dish name for photo lookup (e.g. Khao Soi, Pad Kra Pao, Ramen)",
   "subtitle": "คำบรรยายสั้นๆ 1 บรรทัด",
   "cuisine": "THAI | JAPANESE | KOREAN | WESTERN | CHINESE_FUSION",
   "category": "STIR_FRY | SOUP_BOIL | CURRY | SALAD_ISAN | NOODLE_RICE | GRILL_FRY | BREAKFAST_LIGHT",
@@ -89,6 +92,7 @@ object GeminiChefEngine {
 """
 
     suspend fun generateRecipe(
+        context: Context,
         apiKey: String,
         prompt: String,
         people: Int,
@@ -119,14 +123,17 @@ $RECIPE_JSON_SCHEMA_HINT
 
         try {
             val rawJson = callGeminiJson(apiKey, fullPrompt, null)
-            val recipe = parseRecipeJson(rawJson, defaultServings = totalServings)
-            AiRecipeResult.Success(recipe, "สร้างสูตรโดย Gemini 3.5 Flash-Lite สำหรับ $totalServings ที่เรียบร้อยแล้ว!")
+            val parsed = parseRecipeJsonWithEnglishHint(rawJson, defaultServings = totalServings)
+            val downloadedPhoto = fetchMatchingDishPhoto(context, parsed.first.id, parsed.first.title, parsed.second)
+            val finalRecipe = if (downloadedPhoto != null) parsed.first.copy(customPhotoPath = downloadedPhoto) else parsed.first
+            AiRecipeResult.Success(finalRecipe, "สร้างสูตรโดย Gemini 3.5 Flash-Lite สำหรับ $totalServings ที่เรียบร้อยแล้ว!")
         } catch (e: Exception) {
             AiRecipeResult.Error("เรียก Gemini AI ไม่สำเร็จ: ${e.message ?: "โปรดตรวจสอบเน็ตหรือ API Key"}")
         }
     }
 
     suspend fun adaptRecipe(
+        context: Context,
         apiKey: String,
         baseRecipe: Recipe,
         tweakRequest: String
@@ -151,8 +158,12 @@ $RECIPE_JSON_SCHEMA_HINT
 
         try {
             val rawJson = callGeminiJson(apiKey, fullPrompt, null)
-            val recipe = parseRecipeJson(rawJson, defaultServings = baseRecipe.baseServings)
-            AiRecipeResult.Success(recipe, "AI ปรับสูตรเรียบร้อย! กดบันทึกเพื่อเก็บเป็นสูตรใหม่ได้เลย")
+            val parsed = parseRecipeJsonWithEnglishHint(rawJson, defaultServings = baseRecipe.baseServings)
+            val finalRecipe = parsed.first.copy(
+                photoKey = baseRecipe.photoKey,
+                customPhotoPath = baseRecipe.customPhotoPath
+            )
+            AiRecipeResult.Success(finalRecipe, "AI ปรับสูตรเรียบร้อย! กดบันทึกเพื่อเก็บเป็นสูตรใหม่ได้เลย")
         } catch (e: Exception) {
             AiRecipeResult.Error("ปรับสูตรไม่สำเร็จ: ${e.message ?: "โปรดลองใหม่อีกครั้ง"}")
         }
@@ -312,8 +323,12 @@ $RECIPE_JSON_SCHEMA_HINT
         }
     }
 
-    internal fun parseRecipeJson(rawText: String, defaultServings: Int = 2): Recipe {
+    internal fun parseRecipeJson(rawText: String, defaultServings: Int = 2): Recipe =
+        parseRecipeJsonWithEnglishHint(rawText, defaultServings).first
+
+    private fun parseRecipeJsonWithEnglishHint(rawText: String, defaultServings: Int = 2): Pair<Recipe, String> {
         val obj = JSONObject(stripCodeFence(rawText))
+        val englishHint = obj.optString("englishDishName", "").trim()
         val id = "ai_${UUID.randomUUID().toString().take(10)}"
         val cuisine = runCatching { CuisineType.valueOf(obj.optString("cuisine", "THAI").uppercase()) }
             .getOrDefault(CuisineType.THAI)
@@ -382,7 +397,68 @@ $RECIPE_JSON_SCHEMA_HINT
             chefTips = obj.optString("chefTips", "").trim(),
             ingredients = ingredients,
             steps = steps
+        ) to englishHint
+    }
+
+    /**
+     * Fetches a real matching dish photograph from Wikipedia REST API (free, no quota)
+     * so brand-new AI-generated recipes also show an authentic matching photo!
+     */
+    private fun fetchMatchingDishPhoto(
+        context: Context,
+        recipeId: String,
+        thaiTitle: String,
+        englishHint: String
+    ): String? {
+        val queries = listOfNotNull(
+            englishHint.takeIf { it.isNotBlank() }?.let { "en" to it },
+            "th" to thaiTitle.substringBefore("(").trim()
         )
+        val ua = "KruaAI-Android/1.1 (https://github.com/oatzilla/KruaAI)"
+        for ((lang, term) in queries) {
+            try {
+                // Step 1: OpenSearch to resolve exact Wikipedia article title
+                val enc = URLEncoder.encode(term, "UTF-8")
+                val searchReq = Request.Builder()
+                    .url("https://$lang.wikipedia.org/w/api.php?action=opensearch&search=$enc&limit=2&format=json")
+                    .header("User-Agent", ua)
+                    .build()
+                val articleTitle = client.newCall(searchReq).execute().use { r ->
+                    if (!r.isSuccessful) return@use null
+                    val arr = JSONArray(r.body?.string().orEmpty())
+                    arr.optJSONArray(1)?.optString(0)?.takeIf { it.isNotBlank() }
+                } ?: term
+
+                val pageEnc = URLEncoder.encode(articleTitle.replace(" ", "_"), "UTF-8")
+                val sumReq = Request.Builder()
+                    .url("https://$lang.wikipedia.org/api/rest_v1/page/summary/$pageEnc")
+                    .header("User-Agent", ua)
+                    .build()
+                val imgUrl = client.newCall(sumReq).execute().use { r ->
+                    if (!r.isSuccessful) return@use null
+                    val j = JSONObject(r.body?.string().orEmpty())
+                    j.optJSONObject("thumbnail")?.optString("source")
+                        ?.takeIf { it.isNotBlank() && !it.endsWith(".svg.png", true) }
+                        ?: j.optJSONObject("originalimage")?.optString("source")
+                            ?.takeIf { it.isNotBlank() && !it.endsWith(".svg", true) }
+                } ?: continue
+
+                val imgReq = Request.Builder().url(imgUrl).header("User-Agent", ua).build()
+                client.newCall(imgReq).execute().use { r ->
+                    if (!r.isSuccessful) return@use
+                    val bytes = r.body?.bytes() ?: return@use
+                    if (bytes.size > 4000) {
+                        val dir = File(context.filesDir, "dishes").apply { mkdirs() }
+                        val outFile = File(dir, "ai_photo_${recipeId}.jpg")
+                        outFile.writeBytes(bytes)
+                        return outFile.absolutePath
+                    }
+                }
+            } catch (_: Exception) {
+                // Silent fallback to category studio photo
+            }
+        }
+        return null
     }
 
     private fun stripCodeFence(raw: String): String {

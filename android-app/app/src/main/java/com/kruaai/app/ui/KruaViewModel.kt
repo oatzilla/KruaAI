@@ -272,7 +272,7 @@ class KruaViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _ui.value = _ui.value.copy(aiBusy = true, aiStatusText = "เชฟ AI กำลังคิดสูตรและคำนวณสัดส่วน...", aiMissingKeyPrompt = false)
-            when (val res = GeminiChefEngine.generateRecipe(_ui.value.geminiApiKey, prompt, people, meals, budgetThb, dietaryNote)) {
+            when (val res = GeminiChefEngine.generateRecipe(app, _ui.value.geminiApiKey, prompt, people, meals, budgetThb, dietaryNote)) {
                 is AiRecipeResult.Success -> {
                     _ui.value = _ui.value.copy(
                         aiBusy = false,
@@ -301,7 +301,7 @@ class KruaViewModel(application: Application) : AndroidViewModel(application) {
                 aiStatusText = "เชฟ AI กำลังปรับสูตร \"${recipe.title}\"...",
                 aiMissingKeyPrompt = false
             )
-            when (val res = GeminiChefEngine.adaptRecipe(_ui.value.geminiApiKey, recipe, tweakRequest)) {
+            when (val res = GeminiChefEngine.adaptRecipe(app, _ui.value.geminiApiKey, recipe, tweakRequest)) {
                 is AiRecipeResult.Success -> {
                     _ui.value = _ui.value.copy(
                         aiBusy = false,
