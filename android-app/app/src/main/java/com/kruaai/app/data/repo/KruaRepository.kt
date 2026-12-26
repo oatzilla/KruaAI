@@ -53,6 +53,10 @@ class KruaRepository(
             } finally {
                 db.endTransaction()
             }
+        } else {
+            // Fix legacy v1.0.x coconut milk ref_unit bug on existing installs
+            val fixCv = ContentValues().apply { put("ref_unit", "กล่อง") }
+            db.update("ingredient_prices", fixCv, "name = ? AND ref_unit = ?", arrayOf("กะทิกล่อง", "มล."))
         }
         if (recipeCount == 0) {
             db.beginTransaction()

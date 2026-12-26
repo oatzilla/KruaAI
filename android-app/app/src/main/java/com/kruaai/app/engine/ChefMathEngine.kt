@@ -109,7 +109,10 @@ object ChefMathEngine {
         if (amount <= 0.0 || priceItem == null || priceItem.refPriceThb <= 0.0) return 0.0
         val u = unit.trim().lowercase()
         val refU = priceItem.refUnit.trim().lowercase()
-        if (u == refU) return (amount * priceItem.refPriceThb).coerceAtLeast(1.0)
+        val isSmallWeightUnit = refU in setOf("กรัม", "ก.", "g", "มล.", "ml")
+        if (u == refU && !(isSmallWeightUnit && priceItem.gramsPerRefUnit > 1.0)) {
+            return (amount * priceItem.refPriceThb).coerceAtLeast(1.0)
+        }
 
         // Convert kitchen units to grams/ml equivalent
         val gramsEquiv: Double = when (u) {

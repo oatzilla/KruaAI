@@ -104,7 +104,7 @@ object KruaSeedCatalog {
         p("เนยจืด", MarketZone.EGG_DAIRY, "ก้อน", 227.0, 115.0),
         p("พาเมซานชีส", MarketZone.EGG_DAIRY, "กก.", 1000.0, 780.0),
         p("เชดดาร์ชีส", MarketZone.EGG_DAIRY, "ซอง", 200.0, 95.0),
-        p("กะทิกล่อง", MarketZone.EGG_DAIRY, "มล.", 250.0, 26.0),
+        p("กะทิกล่อง", MarketZone.EGG_DAIRY, "กล่อง", 250.0, 26.0),
 
         // 4. เครื่องปรุง & พริกแกง (ส่วนใหญ่มักมีติดครัว)
         p("น้ำปลา", MarketZone.SAUCE_SPICE, "ขวด", 700.0, 42.0, staple = true),

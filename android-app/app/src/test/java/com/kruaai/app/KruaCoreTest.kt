@@ -103,6 +103,32 @@ class KruaCoreTest {
     }
 
     @Test
+    fun all42RecipesHaveRealisticThaiHomeCookingCosts() {
+        val recipes = KruaSeedCatalog.popularRecipes()
+        val pricesMap = KruaSeedCatalog.defaultMarketPrices().associateBy { it.name.lowercase() }
+
+        recipes.forEach { r ->
+            val breakdown = ChefMathEngine.scaleRecipe(r, people = r.baseServings, meals = 1, pricesMap = pricesMap)
+            assertTrue(
+                "Unrealistic low cost for ${r.title}: ${breakdown.costPerServingThb}",
+                breakdown.costPerServingThb >= 12.0
+            )
+            assertTrue(
+                "Unrealistic high cost for ${r.title}: ${breakdown.costPerServingThb}",
+                breakdown.costPerServingThb <= 250.0
+            )
+        }
+
+        // Specifically verify Thai Green Curry Chicken (~40-60 THB/serving, not 3,000+!)
+        val greenCurry = recipes.first { it.id == "th_green_curry" }
+        val gcBreakdown = ChefMathEngine.scaleRecipe(greenCurry, people = 3, meals = 1, pricesMap = pricesMap)
+        assertTrue(
+            "Green curry per-serving cost should be ~30-80 THB, got ${gcBreakdown.costPerServingThb}",
+            gcBreakdown.costPerServingThb in 25.0..85.0
+        )
+    }
+
+    @Test
     fun githubUpdaterVersionComparisonWorks() {
         assertTrue(KruaGitHubUpdater.isNewerVersion("1.0.0", "1.0.1"))
         assertTrue(KruaGitHubUpdater.isNewerVersion("1.0.0", "1.1.0"))
