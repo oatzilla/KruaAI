@@ -129,6 +129,30 @@ class KruaCoreTest {
     }
 
     @Test
+    fun kitchenUnitConverterAndMacrosAndFridgeExpiryWork() {
+        // 1 tbsp = 3 tsp = 15 ml
+        assertEquals(3.0, ChefMathEngine.convertKitchenUnit(1.0, "ช้อนโต๊ะ", "ช้อนชา"), 0.01)
+        assertEquals(15.0, ChefMathEngine.convertKitchenUnit(1.0, "ช้อนโต๊ะ", "มล."), 0.01)
+        assertEquals(100.0, ChefMathEngine.convertKitchenUnit(1.0, "ขีด", "กรัม"), 0.01)
+        // Oven temperature 180°C -> 356°F
+        assertEquals(356.0, ChefMathEngine.convertKitchenUnit(180.0, "°C", "°F"), 0.1)
+        assertEquals(180.0, ChefMathEngine.convertKitchenUnit(356.0, "°F", "°C"), 0.1)
+
+        // Macros auto-estimate for built-in recipes
+        val kaprao = KruaSeedCatalog.popularRecipes().first { it.id == "th_kaprao_pork" }
+        val macros = kaprao.effectiveMacros()
+        assertTrue(macros.proteinG > 15)
+        assertTrue(macros.carbsG > 15)
+        assertTrue(macros.fatG > 10)
+        assertTrue(macros.sodiumMg > 300)
+
+        // Fridge expiry countdown
+        val now = 1_700_000_000_000L
+        val item = FridgeItem("f1", "อกไก่", 500.0, "กรัม", MarketZone.MEAT_SEAFOOD, now + 3 * 86_400_000L)
+        assertEquals(3, item.daysUntilExpiry(now))
+    }
+
+    @Test
     fun githubUpdaterVersionComparisonWorks() {
         assertTrue(KruaGitHubUpdater.isNewerVersion("1.0.0", "1.0.1"))
         assertTrue(KruaGitHubUpdater.isNewerVersion("1.0.0", "1.1.0"))

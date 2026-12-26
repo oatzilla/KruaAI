@@ -204,4 +204,30 @@ object ChefMathEngine {
                 .thenBy { it.name }
         )
     }
+
+    /**
+     * Thai <-> International Kitchen Unit Converter (Volume, Weight & Oven Temperature).
+     */
+    fun convertKitchenUnit(value: Double, fromUnit: String, toUnit: String): Double {
+        if (fromUnit == toUnit) return value
+        // Temperature special case
+        if (fromUnit == "°C" && toUnit == "°F") return value * 9.0 / 5.0 + 32.0
+        if (fromUnit == "°F" && toUnit == "°C") return (value - 32.0) * 5.0 / 9.0
+
+        val toGramsOrMl = mapOf(
+            "กรัม" to 1.0,
+            "ขีด" to 100.0,
+            "กก." to 1000.0,
+            "oz" to 28.3495,
+            "lb" to 453.592,
+            "มล." to 1.0,
+            "ช้อนชา" to 5.0,
+            "ช้อนโต๊ะ" to 15.0,
+            "ถ้วยตวง" to 240.0,
+            "ลิตร" to 1000.0
+        )
+        val fromFactor = toGramsOrMl[fromUnit] ?: return value
+        val toFactor = toGramsOrMl[toUnit] ?: return value
+        return (value * fromFactor) / toFactor
+    }
 }

@@ -99,11 +99,15 @@ class KruaRepository(
         val prices = readAllPrices(db)
         val shopping = readAllShopping(db)
         val cookLogs = readAllCookLogs(db)
+        val mealPlans = readAllMealPlans(db)
+        val fridgeItems = readAllFridgeItems(db)
         _snapshot.value = KruaSnapshot(
             recipes = recipes,
             prices = prices,
             shopping = shopping,
-            cookLogs = cookLogs
+            cookLogs = cookLogs,
+            mealPlans = mealPlans,
+            fridgeItems = fridgeItems
         )
     }
 
@@ -333,6 +337,278 @@ class KruaRepository(
         return sb.toString().trim()
     }
 
+    // ---- Weekly Meal Planner ----
+
+    suspend fun upsertMealPlan(entry: MealPlanEntry) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.insertWithOnConflict(
+            "meal_plans",
+            null,
+            mealPlanToCv(entry.copy(updatedAt = System.currentTimeMillis())),
+            android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE
+        )
+        refreshSnapshotLocked()
+    }
+
+    suspend fun replaceWeeklyMealPlan(entries: List<MealPlanEntry>) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("meal_plans", null, null)
+            entries.forEach { entry ->
+                db.insert("meal_plans", null, mealPlanToCv(entry))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        refreshSnapshotLocked()
+    }
+
+    suspend fun deleteMealPlan(id: String) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.delete("meal_plans", "id = ?", arrayOf(id))
+        refreshSnapshotLocked()
+    }
+
+    suspend fun clearMealPlans() = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.delete("meal_plans", null, null)
+        refreshSnapshotLocked()
+    }
+
+    suspend fun sendWeeklyPlanToShoppingList(): Int = withContext(Dispatchers.IO) {
+        val snap = _snapshot.value
+        if (snap.mealPlans.isEmpty()) return@withContext 0
+        val recipesById = snap.recipes.associateBy { it.id }
+        val pricesMap = snap.prices.associateBy { it.name.lowercase() }
+        var merged = snap.shopping
+        var addedRecipes = 0
+        snap.mealPlans.forEach { entry ->
+            val recipe = recipesById[entry.recipeId]
+            if (recipe != null) {
+                val breakdown = ChefMathEngine.scaleRecipe(recipe, entry.servings, 1, pricesMap)
+                merged = ChefMathEngine.mergeIntoShoppingList(merged, breakdown)
+                addedRecipes++
+            }
+        }
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("shopping_items", null, null)
+            merged.forEach { db.insert("shopping_items", null, shoppingToCv(it)) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        refreshSnapshotLocked()
+        addedRecipes
+    }
+
+    // ---- Smart Fridge & Expiry Tracker ----
+
+    suspend fun upsertFridgeItem(item: FridgeItem) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.insertWithOnConflict(
+            "fridge_items",
+            null,
+            fridgeToCv(item.copy(updatedAt = System.currentTimeMillis())),
+            android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE
+        )
+        refreshSnapshotLocked()
+    }
+
+    suspend fun deleteFridgeItem(id: String) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.delete("fridge_items", "id = ?", arrayOf(id))
+        refreshSnapshotLocked()
+    }
+
+    // ---- Full JSON Backup & Restore ----
+
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
+        val snap = _snapshot.value
+        val root = JSONObject().apply {
+            put("app", "KruaAI")
+            put("schemaVersion", 2)
+            put("exportedAt", System.currentTimeMillis())
+        }
+        val recArr = JSONArray()
+        snap.recipes.forEach { r ->
+            recArr.put(JSONObject().apply {
+                put("id", r.id)
+                put("title", r.title)
+                put("subtitle", r.subtitle)
+                put("cuisine", r.cuisine.name)
+                put("category", r.category.name)
+                put("baseServings", r.baseServings)
+                put("prepMinutes", r.prepMinutes)
+                put("cookMinutes", r.cookMinutes)
+                put("spiceLevel", r.spiceLevel)
+                put("calories", r.caloriesPerServing)
+                put("proteinG", r.proteinG)
+                put("carbsG", r.carbsG)
+                put("fatG", r.fatG)
+                put("sodiumMg", r.sodiumMg)
+                put("source", r.source.name)
+                put("sourceUrl", r.sourceUrl)
+                put("isFavorite", r.isFavorite)
+                put("photoKey", r.photoKey)
+                put("chefTips", r.chefTips)
+                put("ingredients", JSONArray(serializeIngredients(r.ingredients)))
+                put("steps", JSONArray(serializeSteps(r.steps)))
+            })
+        }
+        root.put("recipes", recArr)
+
+        val logArr = JSONArray()
+        snap.cookLogs.forEach { l ->
+            logArr.put(JSONObject().apply {
+                put("id", l.id)
+                put("recipeId", l.recipeId)
+                put("recipeTitle", l.recipeTitle)
+                put("cookedAt", l.cookedAt)
+                put("servingsMade", l.servingsMade)
+                put("rating", l.rating)
+                if (l.actualCostThb != null) put("actualCostThb", l.actualCostThb)
+                put("tasteNotes", l.tasteNotes)
+                put("adjustmentNotes", l.adjustmentNotes)
+            })
+        }
+        root.put("cookLogs", logArr)
+
+        val planArr = JSONArray()
+        snap.mealPlans.forEach { m ->
+            planArr.put(JSONObject().apply {
+                put("id", m.id)
+                put("dayOfWeek", m.dayOfWeek)
+                put("mealSlot", m.mealSlot.name)
+                put("recipeId", m.recipeId)
+                put("recipeTitle", m.recipeTitle)
+                put("servings", m.servings)
+                put("notes", m.notes)
+            })
+        }
+        root.put("mealPlans", planArr)
+
+        val fridgeArr = JSONArray()
+        snap.fridgeItems.forEach { f ->
+            fridgeArr.put(JSONObject().apply {
+                put("id", f.id)
+                put("name", f.name)
+                put("quantity", f.quantity)
+                put("unit", f.unit)
+                put("marketZone", f.marketZone.name)
+                put("expiresAt", f.expiresAt)
+                put("notes", f.notes)
+            })
+        }
+        root.put("fridgeItems", fridgeArr)
+        root.toString(2)
+    }
+
+    suspend fun importBackupJson(rawJson: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = JSONObject(rawJson)
+            if (root.optString("app") != "KruaAI") error("ไฟล์นี้ไม่ใช่ไฟล์สำรองข้อมูลของ KruaAI")
+            val db = dbHelper.writableDatabase
+            var recCount = 0
+            var logCount = 0
+            var planCount = 0
+            var fridgeCount = 0
+
+            db.beginTransaction()
+            try {
+                val recArr = root.optJSONArray("recipes") ?: JSONArray()
+                for (i in 0 until recArr.length()) {
+                    val o = recArr.getJSONObject(i)
+                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val rec = Recipe(
+                        id = id,
+                        title = o.optString("title", "เมนูนำเข้า"),
+                        subtitle = o.optString("subtitle", ""),
+                        cuisine = runCatching { CuisineType.valueOf(o.optString("cuisine")) }.getOrDefault(CuisineType.THAI),
+                        category = runCatching { DishCategory.valueOf(o.optString("category")) }.getOrDefault(DishCategory.STIR_FRY),
+                        baseServings = o.optInt("baseServings", 2),
+                        prepMinutes = o.optInt("prepMinutes", 10),
+                        cookMinutes = o.optInt("cookMinutes", 15),
+                        spiceLevel = o.optInt("spiceLevel", 1),
+                        caloriesPerServing = o.optInt("calories", 450),
+                        proteinG = o.optInt("proteinG", 0),
+                        carbsG = o.optInt("carbsG", 0),
+                        fatG = o.optInt("fatG", 0),
+                        sodiumMg = o.optInt("sodiumMg", 0),
+                        source = runCatching { RecipeSource.valueOf(o.optString("source")) }.getOrDefault(RecipeSource.USER_CUSTOM),
+                        sourceUrl = o.optString("sourceUrl", ""),
+                        isFavorite = o.optBoolean("isFavorite", false),
+                        photoKey = o.optString("photoKey", "dish_thai_stirfry"),
+                        chefTips = o.optString("chefTips", ""),
+                        ingredients = parseIngredientsJson(id, o.optJSONArray("ingredients")?.toString() ?: "[]"),
+                        steps = parseStepsJson(o.optJSONArray("steps")?.toString() ?: "[]")
+                    )
+                    db.insertWithOnConflict("recipes", null, recipeToCv(rec), android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
+                    recCount++
+                }
+
+                val logArr = root.optJSONArray("cookLogs") ?: JSONArray()
+                for (i in 0 until logArr.length()) {
+                    val o = logArr.getJSONObject(i)
+                    val log = CookLog(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        recipeId = o.optString("recipeId", ""),
+                        recipeTitle = o.optString("recipeTitle", ""),
+                        cookedAt = o.optLong("cookedAt", System.currentTimeMillis()),
+                        servingsMade = o.optInt("servingsMade", 2),
+                        rating = o.optInt("rating", 5),
+                        actualCostThb = if (o.has("actualCostThb")) o.optDouble("actualCostThb") else null,
+                        tasteNotes = o.optString("tasteNotes", ""),
+                        adjustmentNotes = o.optString("adjustmentNotes", "")
+                    )
+                    db.insertWithOnConflict("cook_logs", null, cookLogToCv(log), android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
+                    logCount++
+                }
+
+                val planArr = root.optJSONArray("mealPlans") ?: JSONArray()
+                for (i in 0 until planArr.length()) {
+                    val o = planArr.getJSONObject(i)
+                    val entry = MealPlanEntry(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        dayOfWeek = o.optInt("dayOfWeek", 1).coerceIn(1, 7),
+                        mealSlot = runCatching { MealSlot.valueOf(o.optString("mealSlot")) }.getOrDefault(MealSlot.DINNER),
+                        recipeId = o.optString("recipeId", ""),
+                        recipeTitle = o.optString("recipeTitle", ""),
+                        servings = o.optInt("servings", 2),
+                        notes = o.optString("notes", "")
+                    )
+                    db.insertWithOnConflict("meal_plans", null, mealPlanToCv(entry), android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
+                    planCount++
+                }
+
+                val fridgeArr = root.optJSONArray("fridgeItems") ?: JSONArray()
+                for (i in 0 until fridgeArr.length()) {
+                    val o = fridgeArr.getJSONObject(i)
+                    val item = FridgeItem(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        name = o.optString("name", ""),
+                        quantity = o.optDouble("quantity", 1.0),
+                        unit = o.optString("unit", "แพ็ค"),
+                        marketZone = runCatching { MarketZone.valueOf(o.optString("marketZone")) }.getOrDefault(MarketZone.VEG_HERB),
+                        expiresAt = o.optLong("expiresAt", System.currentTimeMillis() + 3 * 86_400_000L),
+                        notes = o.optString("notes", "")
+                    )
+                    db.insertWithOnConflict("fridge_items", null, fridgeToCv(item), android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
+                    fridgeCount++
+                }
+
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            refreshSnapshotLocked()
+            "กู้คืนสำเร็จ: $recCount สูตร, $logCount บันทึกทำจริง, $planCount ตารางอาหาร, $fridgeCount ของในตู้เย็น"
+        }
+    }
+
     // ---- Dish & Fridge Photo Persistence ----
 
     suspend fun saveCompressedPhotoFromUri(uri: Uri, prefix: String = "dish"): String? = withContext(Dispatchers.IO) {
@@ -372,7 +648,12 @@ class KruaRepository(
                     cookMinutes = c.getInt(c.getColumnIndexOrThrow("cook_minutes")),
                     spiceLevel = c.getInt(c.getColumnIndexOrThrow("spice_level")),
                     caloriesPerServing = c.getInt(c.getColumnIndexOrThrow("calories")),
+                    proteinG = c.getColumnIndex("protein_g").let { if (it >= 0) c.getInt(it) else 0 },
+                    carbsG = c.getColumnIndex("carbs_g").let { if (it >= 0) c.getInt(it) else 0 },
+                    fatG = c.getColumnIndex("fat_g").let { if (it >= 0) c.getInt(it) else 0 },
+                    sodiumMg = c.getColumnIndex("sodium_mg").let { if (it >= 0) c.getInt(it) else 0 },
                     source = runCatching { RecipeSource.valueOf(c.getString(c.getColumnIndexOrThrow("source"))) }.getOrDefault(RecipeSource.BUILTIN),
+                    sourceUrl = c.getColumnIndex("source_url").let { if (it >= 0) c.getString(it).orEmpty() else "" },
                     isFavorite = c.getInt(c.getColumnIndexOrThrow("is_favorite")) == 1,
                     photoKey = c.getString(c.getColumnIndexOrThrow("photo_key")),
                     customPhotoPath = c.getString(c.getColumnIndexOrThrow("custom_photo_path")),
@@ -456,6 +737,66 @@ class KruaRepository(
         return list
     }
 
+    private fun readAllMealPlans(db: android.database.sqlite.SQLiteDatabase): List<MealPlanEntry> {
+        val list = mutableListOf<MealPlanEntry>()
+        db.rawQuery("SELECT * FROM meal_plans ORDER BY day_of_week ASC", null).use { c ->
+            while (c.moveToNext()) {
+                list += MealPlanEntry(
+                    id = c.getString(c.getColumnIndexOrThrow("id")),
+                    dayOfWeek = c.getInt(c.getColumnIndexOrThrow("day_of_week")),
+                    mealSlot = runCatching { MealSlot.valueOf(c.getString(c.getColumnIndexOrThrow("meal_slot"))) }.getOrDefault(MealSlot.DINNER),
+                    recipeId = c.getString(c.getColumnIndexOrThrow("recipe_id")),
+                    recipeTitle = c.getString(c.getColumnIndexOrThrow("recipe_title")),
+                    servings = c.getInt(c.getColumnIndexOrThrow("servings")),
+                    notes = c.getString(c.getColumnIndexOrThrow("notes")),
+                    updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
+                )
+            }
+        }
+        return list.sortedWith(compareBy<MealPlanEntry> { it.dayOfWeek }.thenBy { it.mealSlot.sortOrder })
+    }
+
+    private fun readAllFridgeItems(db: android.database.sqlite.SQLiteDatabase): List<FridgeItem> {
+        val list = mutableListOf<FridgeItem>()
+        db.rawQuery("SELECT * FROM fridge_items ORDER BY expires_at ASC", null).use { c ->
+            while (c.moveToNext()) {
+                list += FridgeItem(
+                    id = c.getString(c.getColumnIndexOrThrow("id")),
+                    name = c.getString(c.getColumnIndexOrThrow("name")),
+                    quantity = c.getDouble(c.getColumnIndexOrThrow("quantity")),
+                    unit = c.getString(c.getColumnIndexOrThrow("unit")),
+                    marketZone = runCatching { MarketZone.valueOf(c.getString(c.getColumnIndexOrThrow("market_zone"))) }.getOrDefault(MarketZone.VEG_HERB),
+                    expiresAt = c.getLong(c.getColumnIndexOrThrow("expires_at")),
+                    notes = c.getString(c.getColumnIndexOrThrow("notes")),
+                    updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
+                )
+            }
+        }
+        return list
+    }
+
+    private fun mealPlanToCv(m: MealPlanEntry) = ContentValues().apply {
+        put("id", m.id)
+        put("day_of_week", m.dayOfWeek)
+        put("meal_slot", m.mealSlot.name)
+        put("recipe_id", m.recipeId)
+        put("recipe_title", m.recipeTitle)
+        put("servings", m.servings)
+        put("notes", m.notes)
+        put("updated_at", m.updatedAt)
+    }
+
+    private fun fridgeToCv(f: FridgeItem) = ContentValues().apply {
+        put("id", f.id)
+        put("name", f.name)
+        put("quantity", f.quantity)
+        put("unit", f.unit)
+        put("market_zone", f.marketZone.name)
+        put("expires_at", f.expiresAt)
+        put("notes", f.notes)
+        put("updated_at", f.updatedAt)
+    }
+
     private fun recipeToCv(r: Recipe) = ContentValues().apply {
         put("id", r.id)
         put("title", r.title)
@@ -467,7 +808,12 @@ class KruaRepository(
         put("cook_minutes", r.cookMinutes)
         put("spice_level", r.spiceLevel)
         put("calories", r.caloriesPerServing)
+        put("protein_g", r.proteinG)
+        put("carbs_g", r.carbsG)
+        put("fat_g", r.fatG)
+        put("sodium_mg", r.sodiumMg)
         put("source", r.source.name)
+        put("source_url", r.sourceUrl)
         put("is_favorite", if (r.isFavorite) 1 else 0)
         put("photo_key", r.photoKey)
         put("custom_photo_path", r.customPhotoPath)

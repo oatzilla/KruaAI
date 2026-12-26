@@ -36,12 +36,22 @@ fun HomeDashboardScreen(
     ui: KruaUiState,
     onOpenRecipe: (String) -> Unit,
     onNavigateTab: (KruaTab) -> Unit,
+    onOpenAiImport: () -> Unit,
+    onOpenWeeklyPlanner: () -> Unit,
+    onOpenFridge: () -> Unit,
+    onCookExpiringFridge: () -> Unit,
+    onCreateNewRecipe: () -> Unit,
     onDownloadUpdate: () -> Unit
 ) {
     val pricesMap = remember(snapshot.prices) { snapshot.prices.associateBy { it.name.lowercase() } }
     val pendingShopping = remember(snapshot.shopping) { snapshot.shopping.filter { !it.isChecked && !it.isPantryAvailable } }
     val pendingBudget = remember(pendingShopping) { pendingShopping.sumOf { it.actualPriceThb ?: it.estimatedPriceThb } }
     val favCount = remember(snapshot.recipes) { snapshot.recipes.count { it.isFavorite } }
+    val expiringFridge = remember(snapshot.fridgeItems) { snapshot.fridgeItems.filter { it.daysUntilExpiry() <= 3 } }
+    val todayMeals = remember(snapshot.mealPlans) {
+        val today = KruaFormat.todayIsoDayOfWeek()
+        snapshot.mealPlans.filter { it.dayOfWeek == today }
+    }
     val featured = remember(snapshot.recipes) {
         val favs = snapshot.recipes.filter { it.isFavorite }
         val aiOnes = snapshot.recipes.filter { it.source == RecipeSource.AI_GENERATED && !it.isFavorite }
@@ -114,26 +124,109 @@ fun HomeDashboardScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             HeroActionPill(
                                 icon = Icons.Rounded.AutoAwesome,
-                                label = "ถาม AI เชฟ",
+                                label = "AI เชฟ",
                                 modifier = Modifier.weight(1f),
                                 onClick = { onNavigateTab(KruaTab.AI_CHEF) }
                             )
                             HeroActionPill(
-                                icon = Icons.Rounded.ShoppingBasket,
-                                label = "โพยตลาด",
+                                icon = Icons.Rounded.Download,
+                                label = "นำเข้าลิงก์",
                                 modifier = Modifier.weight(1f),
-                                onClick = { onNavigateTab(KruaTab.MARKET) }
+                                onClick = onOpenAiImport
                             )
                             HeroActionPill(
-                                icon = Icons.Rounded.MenuBook,
-                                label = "คลังสูตร",
+                                icon = Icons.Rounded.CalendarMonth,
+                                label = "ตารางสัปดาห์",
                                 modifier = Modifier.weight(1f),
-                                onClick = { onNavigateTab(KruaTab.RECIPES) }
+                                onClick = onOpenWeeklyPlanner
                             )
+                            HeroActionPill(
+                                icon = Icons.Rounded.Edit,
+                                label = "จดสูตรเอง",
+                                modifier = Modifier.weight(1f),
+                                onClick = onCreateNewRecipe
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1.5 Smart Fridge Expiry Alert Banner (#4 Pro Feature)
+        if (expiringFridge.isNotEmpty()) {
+            item {
+                Card(
+                    shape = KruaCardShape,
+                    colors = CardDefaults.cardColors(containerColor = KruaSaffronBg),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("🧊", style = MaterialTheme.typography.headlineSmall)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "ของในตู้เย็นใกล้หมดอายุ (${expiringFridge.size} อย่าง)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF78350F)
+                            )
+                            Text(
+                                expiringFridge.take(3).joinToString(", ") { it.name },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF92400E),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalButton(onClick = onCookExpiringFridge) {
+                            Text("คิดเมนูเลย")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1.8 Today's Meal Plan Strip (#2 Pro Feature)
+        if (todayMeals.isNotEmpty()) {
+            item {
+                Card(
+                    shape = KruaCardShape,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = kruaBorder(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "📅 เมนูวันนี้ (วัน${KruaFormat.dayOfWeekThai(KruaFormat.todayIsoDayOfWeek())})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            TextButton(onClick = onOpenWeeklyPlanner) { Text("ดูทั้งสัปดาห์") }
+                        }
+                        todayMeals.forEach { m ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenRecipe(m.recipeId) }
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${m.mealSlot.emoji} ${m.mealSlot.labelTh}: ${m.recipeTitle}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                                Text("${m.servings} ที่ ›", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
                         }
                     }
                 }

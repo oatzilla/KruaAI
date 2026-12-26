@@ -39,7 +39,8 @@ fun RecipesCatalogScreen(
     snapshot: KruaSnapshot,
     defaultPeople: Int,
     onOpenRecipe: (String) -> Unit,
-    onToggleFavorite: (String) -> Unit
+    onToggleFavorite: (String) -> Unit,
+    onCreateNewRecipe: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var selectedCuisine by remember { mutableStateOf<CuisineType?>(null) }
@@ -85,18 +86,23 @@ fun RecipesCatalogScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                FilterChip(
-                    selected = favOnly,
-                    onClick = { favOnly = !favOnly },
-                    label = { Text("โปรด") },
-                    leadingIcon = {
-                        Icon(
-                            if (favOnly) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalIconButton(onClick = onCreateNewRecipe) {
+                        Icon(Icons.Rounded.Add, contentDescription = "จดสูตรเอง")
                     }
-                )
+                    FilterChip(
+                        selected = favOnly,
+                        onClick = { favOnly = !favOnly },
+                        label = { Text("โปรด") },
+                        leadingIcon = {
+                            Icon(
+                                if (favOnly) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                }
             }
         }
 
@@ -304,6 +310,7 @@ fun RecipeDetailScreen(
     snapshot: KruaSnapshot,
     defaultPeople: Int,
     onBack: () -> Unit,
+    onEditRecipe: () -> Unit,
     onToggleFavorite: () -> Unit,
     onUpdatePhoto: (Uri) -> Unit,
     onAddToMarket: (ScaledRecipeBreakdown) -> Unit,
@@ -321,6 +328,7 @@ fun RecipeDetailScreen(
     var showAnchorDialogFor by remember { mutableStateOf<RecipeIngredient?>(null) }
     var showCookLogDialog by remember { mutableStateOf(false) }
     var showAiAdaptDialog by remember { mutableStateOf(false) }
+    var showConverterSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -373,6 +381,15 @@ fun RecipeDetailScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "กลับ")
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalIconButton(
+                            onClick = onEditRecipe,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.55f),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "แก้ไขสูตร")
+                        }
                         FilledTonalIconButton(
                             onClick = { coverPicker.launch("image/*") },
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -444,6 +461,33 @@ fun RecipeDetailScreen(
                         color = Color.White.copy(alpha = 0.88f),
                         style = MaterialTheme.typography.bodySmall
                     )
+                }
+            }
+        }
+
+        // 1.5 Nutrition Macros Card (#6 Pro Feature)
+        item {
+            val macros = remember(recipe) { recipe.effectiveMacros() }
+            Card(
+                shape = KruaCardShape,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = kruaBorder(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CostCol("พลังงาน", "${macros.calories} kcal", KruaTerracotta)
+                    CostCol("โปรตีน", "${macros.proteinG}g", KruaBasil)
+                    CostCol("คาร์บ", "${macros.carbsG}g", KruaSaffron)
+                    CostCol("ไขมัน", "${macros.fatG}g", KruaBerry)
+                    CostCol("โซเดียม", "${macros.sodiumMg}mg", MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -610,25 +654,34 @@ fun RecipeDetailScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
                             onClick = { showCookLogDialog = true },
                             shape = KruaChipShape,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("บันทึกทำจริง")
+                            Text("จดผลทำ")
                         }
                         OutlinedButton(
                             onClick = { showAiAdaptDialog = true },
                             shape = KruaChipShape,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("AI ปรับสูตร")
+                            Text("AI ปรับ")
+                        }
+                        OutlinedButton(
+                            onClick = { showConverterSheet = true },
+                            shape = KruaChipShape,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Scale, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("แปลงหน่วย")
                         }
                     }
                 }
@@ -1038,6 +1091,10 @@ fun RecipeDetailScreen(
                 TextButton(onClick = { showAiAdaptDialog = false }) { Text("ยกเลิก") }
             }
         )
+    }
+
+    if (showConverterSheet) {
+        UnitConverterBottomSheet(onDismiss = { showConverterSheet = false })
     }
 
     if (showDeleteConfirm) {

@@ -68,6 +68,10 @@ object GeminiChefEngine {
   "cookMinutes": 15,
   "spiceLevel": 1,
   "caloriesPerServing": 480,
+  "proteinG": 28,
+  "carbsG": 45,
+  "fatG": 18,
+  "sodiumMg": 850,
   "photoKey": "dish_thai_stirfry | dish_thai_soup | dish_thai_curry | dish_thai_salad | dish_thai_noodle | dish_japanese | dish_korean | dish_western",
   "chefTips": "เคล็ดลับความอร่อยจากเชฟ 1-2 ประโยค",
   "ingredients": [
@@ -314,6 +318,287 @@ $RECIPE_JSON_SCHEMA_HINT
         throw IllegalStateException(lastError)
     }
 
+    /**
+     * #1 Pro Feature: Import a recipe directly from a shared YouTube, TikTok, Wongnai,
+     * Cookpad, food blog URL, or pasted recipe text!
+     */
+    suspend fun importRecipeFromUrlOrText(
+        context: Context,
+        apiKey: String,
+        rawInput: String,
+        defaultServings: Int = 2
+    ): AiRecipeResult = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            return@withContext AiRecipeResult.Error(
+                "กรุณาตั้งค่า Gemini API Key ฟรีในหน้าตั้งค่าก่อนนำเข้าสูตรด้วย AI ครับ",
+                missingApiKey = true
+            )
+        }
+        val cleanInput = rawInput.trim()
+        if (cleanInput.isBlank()) {
+            return@withContext AiRecipeResult.Error("กรุณาวางลิงก์ YouTube / TikTok / เว็บสูตรอาหาร หรือข้อความสูตรก่อนครับ")
+        }
+
+        val urlRegex = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+        val detectedUrl = urlRegex.find(cleanInput)?.value?.trimEnd('.', ',', ')', ']') ?: ""
+        var fetchedThumbUrl: String? = null
+        val extractedContext = StringBuilder()
+
+        if (detectedUrl.isNotBlank()) {
+            val webData = fetchWebOrVideoMetadata(detectedUrl)
+            fetchedThumbUrl = webData.second
+            if (webData.first.isNotBlank()) {
+                extractedContext.appendLine("=== ข้อมูลที่ดึงจากลิงก์ ($detectedUrl) ===")
+                extractedContext.appendLine(webData.first.take(7500))
+            }
+        }
+
+        val fullPrompt = """
+คุณคือ "เชฟครัวเอไอ" ผู้เชี่ยวชาญการถอดสูตรอาหารจากลิงก์ YouTube / TikTok / เว็บไซต์สูตรอาหาร และข้อความสูตร
+จงวิเคราะห์ข้อมูลด้านล่างแล้วแปลงเป็นสูตรอาหารภาษาไทยที่ครบถ้วน ทำตามได้จริง ระบุปริมาณวัตถุดิบชัดเจนเป็นหน่วยครัวไทย และแยกขั้นตอนพร้อมตัวจับเวลา (หากข้อมูลจากลิงก์มีแค่ชื่อเมนูหรือรายละเอียดสั้นๆ ให้เติมเต็มสัดส่วนและวิธีทำมาตรฐานที่อร่อยลงตัวให้สมบูรณ์)
+
+ข้อความ/ลิงก์จากผู้ใช้:
+$cleanInput
+
+${extractedContext}
+
+ตั้งค่า baseServings = $defaultServings (หรือตามที่สูตรระบุ)
+$RECIPE_JSON_SCHEMA_HINT
+        """.trimIndent()
+
+        try {
+            val rawJson = callGeminiJson(apiKey, fullPrompt, null)
+            val (baseRec, engHint) = parseRecipeJsonWithEnglishHint(rawJson, defaultServings)
+            var savedPhoto: String? = null
+            if (!fetchedThumbUrl.isNullOrBlank()) {
+                savedPhoto = downloadPhotoUrlToLocal(context, baseRec.id, fetchedThumbUrl)
+            }
+            if (savedPhoto == null) {
+                savedPhoto = fetchMatchingDishPhoto(context, baseRec.id, baseRec.title, engHint)
+            }
+            val finalRecipe = baseRec.copy(
+                sourceUrl = detectedUrl,
+                customPhotoPath = savedPhoto
+            )
+            AiRecipeResult.Success(
+                finalRecipe,
+                if (detectedUrl.isNotBlank()) "นำเข้าสูตรจากลิงก์สำเร็จ! ตรวจสอบแล้วกดบันทึกลงคลังได้เลย" else "ถอดสูตรจากข้อความสำเร็จ!"
+            )
+        } catch (e: Exception) {
+            AiRecipeResult.Error("นำเข้าสูตรไม่สำเร็จ: ${e.message ?: "ตรวจสอบลิงก์หรืออินเทอร์เน็ต"}")
+        }
+    }
+
+    /**
+     * #3 Pro Feature: Scan a cookbook page, handwritten recipe, or screenshot via Gemini Vision
+     * and turn it into a structured KruaAI recipe!
+     */
+    suspend fun scanRecipeFromPhoto(
+        context: Context,
+        apiKey: String,
+        photoPath: String,
+        defaultServings: Int = 2
+    ): AiRecipeResult = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            return@withContext AiRecipeResult.Error(
+                "กรุณาใส่ Gemini API Key ฟรีในหน้าตั้งค่าก่อนสแกนสูตรจากรูปครับ",
+                missingApiKey = true
+            )
+        }
+        val prompt = """
+คุณคือ "เชฟครัวเอไอ" อ่านสูตรอาหารจากรูปภาพที่แนบมานี้ (อาจเป็นหน้าหนังสือสูตรอาหาร โพสต์โซเชียล หรือกระดาษจดสูตร) แล้วถอดออกมาเป็นสูตรอาหารภาษาไทยที่ครบถ้วนและเป็นระเบียบ
+ถ้าบางจุดในรูปอ่านไม่ชัดให้เติมสัดส่วนที่เหมาะสมให้อร่อยลงตัว ตั้งค่า baseServings = $defaultServings (หรือตามสูตรในรูป)
+$RECIPE_JSON_SCHEMA_HINT
+        """.trimIndent()
+
+        try {
+            val rawJson = callGeminiJson(apiKey, prompt, photoPath)
+            val (baseRec, engHint) = parseRecipeJsonWithEnglishHint(rawJson, defaultServings)
+            val dishPhoto = fetchMatchingDishPhoto(context, baseRec.id, baseRec.title, engHint)
+            val finalRecipe = if (dishPhoto != null) baseRec.copy(customPhotoPath = dishPhoto) else baseRec
+            AiRecipeResult.Success(finalRecipe, "สแกนสูตรจากรูปภาพสำเร็จ! กดบันทึกลงคลังสูตรได้เลย")
+        } catch (e: Exception) {
+            AiRecipeResult.Error("สแกนสูตรจากรูปไม่สำเร็จ: ${e.message ?: "โปรดลองถ่ายให้ชัดขึ้น"}")
+        }
+    }
+
+    /**
+     * #2 Pro Feature: AI Weekly Meal Planner — plans 7 days of varied, balanced meals
+     * linked directly to recipes in the user's catalog so 1 tap adds the entire week to Market!
+     */
+    suspend fun generateWeeklyMealPlan(
+        apiKey: String,
+        recipes: List<Recipe>,
+        people: Int,
+        goal: String
+    ): Result<List<MealPlanEntry>> = withContext(Dispatchers.IO) {
+        if (recipes.isEmpty()) return@withContext Result.failure(IllegalStateException("ยังไม่มีสูตรในคลัง"))
+
+        // Smart offline fallback if no API key
+        if (apiKey.isBlank()) {
+            val shuffled = recipes.shuffled()
+            val plan = mutableListOf<MealPlanEntry>()
+            var idx = 0
+            for (day in 1..7) {
+                for (slot in listOf(MealSlot.LUNCH, MealSlot.DINNER)) {
+                    val r = shuffled[idx % shuffled.size]
+                    idx++
+                    plan += MealPlanEntry(
+                        id = "mp_${day}_${slot.name}",
+                        dayOfWeek = day,
+                        mealSlot = slot,
+                        recipeId = r.id,
+                        recipeTitle = r.title,
+                        servings = people,
+                        notes = "จัดอัตโนมัติ (ออฟไลน์)"
+                    )
+                }
+            }
+            return@withContext Result.success(plan)
+        }
+
+        val catalogLines = recipes.joinToString("\n") { r ->
+            "${r.id} | ${r.title} | ${r.cuisine.labelTh} | ${r.category.labelTh} | ${r.caloriesPerServing}kcal"
+        }
+        val prompt = """
+คุณคือ "นักโภชนาการและเชฟครัวเอไอ" ช่วยจัดตารางอาหาร 7 วัน (จันทร์=1 ถึง อาทิตย์=7) วันละ 2 มื้อหลัก (LUNCH และ DINNER) โดยเลือกเฉพาะ recipeId จากคลังด้านล่างให้หลากหลาย ไม่ซ้ำติดกัน อร่อย และตรงตามเป้าหมายผู้ใช้
+เป้าหมายผู้ใช้: "${goal.ifBlank { "กินหลากหลาย อร่อย คุ้มงบ และสมดุลสารอาหาร" }}"
+
+คลังเมนูที่มี:
+$catalogLines
+
+ตอบเป็น JSON Object เท่านั้น:
+{
+  "entries": [
+    {"dayOfWeek": 1, "mealSlot": "LUNCH", "recipeId": "...", "notes": "เหตุผลสั้นๆ"},
+    {"dayOfWeek": 1, "mealSlot": "DINNER", "recipeId": "...", "notes": "เหตุผลสั้นๆ"}
+  ]
+}
+        """.trimIndent()
+
+        runCatching {
+            val raw = callGeminiJson(apiKey, prompt, null)
+            val obj = JSONObject(stripCodeFence(raw))
+            val arr = obj.optJSONArray("entries") ?: JSONArray()
+            val byId = recipes.associateBy { it.id }
+            val result = mutableListOf<MealPlanEntry>()
+            for (i in 0 until arr.length()) {
+                val e = arr.getJSONObject(i)
+                val day = e.optInt("dayOfWeek", (i / 2) + 1).coerceIn(1, 7)
+                val slot = runCatching { MealSlot.valueOf(e.optString("mealSlot", "DINNER").uppercase()) }
+                    .getOrDefault(if (i % 2 == 0) MealSlot.LUNCH else MealSlot.DINNER)
+                val rec = byId[e.optString("recipeId")] ?: recipes[i % recipes.size]
+                result += MealPlanEntry(
+                    id = "mp_${day}_${slot.name}",
+                    dayOfWeek = day,
+                    mealSlot = slot,
+                    recipeId = rec.id,
+                    recipeTitle = rec.title,
+                    servings = people,
+                    notes = e.optString("notes", "")
+                )
+            }
+            if (result.isEmpty()) error("AI ไม่ได้ส่งรายการตารางอาหารกลับมา")
+            result
+        }
+    }
+
+    private fun fetchWebOrVideoMetadata(url: String): Pair<String, String?> {
+        val ua = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
+        val sb = StringBuilder()
+        var thumb: String? = null
+
+        // YouTube oEmbed gives clean title + author + thumbnail reliably
+        if (url.contains("youtube.com", true) || url.contains("youtu.be", true)) {
+            runCatching {
+                val enc = URLEncoder.encode(url, "UTF-8")
+                val oembedReq = Request.Builder()
+                    .url("https://www.youtube.com/oembed?url=$enc&format=json")
+                    .header("User-Agent", ua)
+                    .build()
+                client.newCall(oembedReq).execute().use { r ->
+                    if (r.isSuccessful) {
+                        val j = JSONObject(r.body?.string().orEmpty())
+                        sb.appendLine("ชื่อคลิป YouTube: ${j.optString("title")}")
+                        sb.appendLine("ช่อง: ${j.optString("author_name")}")
+                        thumb = j.optString("thumbnail_url").takeIf { it.isNotBlank() }
+                    }
+                }
+            }
+        } else if (url.contains("tiktok.com", true)) {
+            runCatching {
+                val enc = URLEncoder.encode(url, "UTF-8")
+                val oembedReq = Request.Builder()
+                    .url("https://www.tiktok.com/oembed?url=$enc")
+                    .header("User-Agent", ua)
+                    .build()
+                client.newCall(oembedReq).execute().use { r ->
+                    if (r.isSuccessful) {
+                        val j = JSONObject(r.body?.string().orEmpty())
+                        sb.appendLine("ชื่อคลิป TikTok: ${j.optString("title")}")
+                        sb.appendLine("ผู้สร้าง: ${j.optString("author_name")}")
+                        thumb = j.optString("thumbnail_url").takeIf { it.isNotBlank() }
+                    }
+                }
+            }
+        }
+
+        // Fetch HTML for meta tags, JSON-LD schema.org/Recipe, and readable text
+        runCatching {
+            val req = Request.Builder().url(url).header("User-Agent", ua).build()
+            client.newCall(req).execute().use { r ->
+                if (r.isSuccessful) {
+                    val html = r.body?.string().orEmpty().take(180_000)
+                    Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                        .find(html)?.groupValues?.getOrNull(1)?.let {
+                            sb.appendLine("Title: ${it.replace(Regex("\\s+"), " ").trim()}")
+                        }
+                    Regex("property=[\"']og:image[\"'][^>]*content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.getOrNull(1)?.let {
+                            if (thumb == null) thumb = it
+                        }
+                    Regex("name=[\"']description[\"'][^>]*content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.getOrNull(1)?.let {
+                            sb.appendLine("Description: $it")
+                        }
+                    // Extract JSON-LD Recipe blocks (used by Wongnai, Cookpad, AllRecipes, SeriousEats, etc.)
+                    Regex("<script[^>]*type=[\"']application/ld\\+json[\"'][^>]*>(.*?)</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                        .findAll(html).take(3).forEach { m ->
+                            val block = m.groupValues[1].trim()
+                            if (block.contains("Recipe", ignoreCase = true) || block.contains("recipeIngredient", ignoreCase = true)) {
+                                sb.appendLine("Structured Recipe JSON-LD: ${block.take(4500)}")
+                            }
+                        }
+                    // Fallback stripped visible text
+                    if (sb.length < 600) {
+                        val stripped = html
+                            .replace(Regex("<script[^>]*>.*?</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+                            .replace(Regex("<style[^>]*>.*?</style>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+                            .replace(Regex("<[^>]+>"), " ")
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+                        sb.appendLine("Page Content: ${stripped.take(4000)}")
+                    }
+                }
+            }
+        }
+        return sb.toString() to thumb
+    }
+
+    private fun downloadPhotoUrlToLocal(context: Context, recipeId: String, imgUrl: String): String? = runCatching {
+        val req = Request.Builder().url(imgUrl).header("User-Agent", "KruaAI-Android/2.0").build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) return@use null
+            val bytes = r.body?.bytes() ?: return@use null
+            if (bytes.size > 3000) {
+                val dir = File(context.filesDir, "dishes").apply { mkdirs() }
+                val outFile = File(dir, "import_${recipeId}.jpg")
+                outFile.writeBytes(bytes)
+                outFile.absolutePath
+            } else null
+        }
+    }.getOrNull()
+
     suspend fun testConnection(apiKey: String): Result<String> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) return@withContext Result.failure(IllegalArgumentException("กรุณาใส่ API Key ก่อนทดสอบ"))
         runCatching {
@@ -392,6 +677,10 @@ $RECIPE_JSON_SCHEMA_HINT
             cookMinutes = obj.optInt("cookMinutes", 15).coerceIn(1, 240),
             spiceLevel = obj.optInt("spiceLevel", 1).coerceIn(0, 3),
             caloriesPerServing = obj.optInt("caloriesPerServing", 450).coerceIn(50, 2500),
+            proteinG = obj.optInt("proteinG", 0).coerceIn(0, 200),
+            carbsG = obj.optInt("carbsG", 0).coerceIn(0, 300),
+            fatG = obj.optInt("fatG", 0).coerceIn(0, 180),
+            sodiumMg = obj.optInt("sodiumMg", 0).coerceIn(0, 5000),
             source = RecipeSource.AI_GENERATED,
             photoKey = photoKey,
             chefTips = obj.optString("chefTips", "").trim(),

@@ -2,9 +2,12 @@ package com.kruaai.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,12 +31,22 @@ fun KruaSettingsScreen(
     onTestApiKey: (String) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetDefaultPeople: (Int) -> Unit,
+    onExportBackup: (Uri) -> Unit,
+    onImportBackup: (Uri) -> Unit,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit
 ) {
     val context = LocalContext.current
     var apiKeyInput by remember(ui.geminiApiKey) { mutableStateOf(ui.geminiApiKey) }
     var showKey by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> if (uri != null) onExportBackup(uri) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) onImportBackup(uri) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -114,7 +127,7 @@ fun KruaSettingsScreen(
                             shape = KruaChipShape,
                             modifier = Modifier.weight(0.9f)
                         ) {
-                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("ขอ Key ฟรี")
                         }
@@ -250,6 +263,47 @@ fun KruaSettingsScreen(
             }
         }
 
+        // 3.5 JSON Backup & Restore Card (#6 Pro Feature)
+        item {
+            Card(
+                shape = KruaBentoShape,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = kruaBorder(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = KruaSaffron)
+                        Text("สำรอง & กู้คืนข้อมูล (JSON Backup)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Text(
+                        "ส่งออกสูตรทั้งหมด บันทึกทำจริง ตารางอาหาร และรายการตู้เย็นเป็นไฟล์ JSON เพื่อเก็บสำรองหรือย้ายเครื่องได้ง่ายๆ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { exportLauncher.launch("KruaAI-Backup.json") },
+                            shape = KruaChipShape,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("ส่งออกสำรอง", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                            shape = KruaChipShape,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("กู้คืนไฟล์")
+                        }
+                    }
+                }
+            }
+        }
+
         // 4. Local Database Summary Card
         item {
             Card(
@@ -261,9 +315,9 @@ fun KruaSettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("ข้อมูลในเครื่อง (Offline SQLite)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("ข้อมูลในเครื่อง (Offline SQLite v2)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        "• สูตรอาหารทั้งหมด: ${snapshot.recipes.size} เมนู\n• บันทึกการทำจริง & โน้ตปรับแก้: ${snapshot.cookLogs.size} ครั้ง\n• ฐานราคาตลาดไทย: ${snapshot.prices.size} รายการ\n• Repository: github.com/${BuildConfig.GITHUB_REPO}",
+                        "• สูตรอาหารทั้งหมด: ${snapshot.recipes.size} เมนู\n• บันทึกการทำจริง & โน้ตปรับแก้: ${snapshot.cookLogs.size} ครั้ง\n• ตารางอาหารสัปดาห์นี้: ${snapshot.mealPlans.size} มื้อ\n• ของสดในตู้เย็น: ${snapshot.fridgeItems.size} รายการ\n• ฐานราคาตลาดไทย: ${snapshot.prices.size} รายการ\n• Repository: github.com/${BuildConfig.GITHUB_REPO}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

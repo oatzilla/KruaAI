@@ -1,5 +1,6 @@
 package com.kruaai.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -12,6 +13,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,9 +39,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleIncomingShareIntent(intent)
         setContent {
             val ui by vm.ui.collectAsStateWithLifecycle()
-            val snapshot by vm.snapshot.collectAsStateWithLifecycle()
 
             val darkTheme = when (ui.themeMode) {
                 "dark" -> true
@@ -52,6 +54,22 @@ class MainActivity : ComponentActivity() {
                     vm = vm,
                     onConfirmExit = { finish() }
                 )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+            val combined = listOf(subject, sharedText).filter { it.isNotBlank() }.distinct().joinToString("\n")
+            if (combined.isNotBlank()) {
+                vm.openAiImport(combined)
             }
         }
     }
@@ -74,10 +92,11 @@ private fun KruaRootScaffold(
         }
     }
 
-    // Full Edge-Swipe Back Navigation + Exit Confirmation Dialog (consistent with AssetVault & ChiCare)
+    // Full Edge-Swipe Back Navigation + Exit Confirmation Dialog
     BackHandler {
         when {
             ui.cookingRecipeId != null -> vm.exitCookingMode()
+            ui.isCreatingNewRecipe || ui.editingRecipe != null -> vm.closeRecipeEditor()
             ui.selectedRecipeId != null -> vm.closeRecipeDetail()
             ui.activeTab != KruaTab.HOME -> vm.selectTab(KruaTab.HOME)
             else -> showExitDialog = true
@@ -87,7 +106,7 @@ private fun KruaRootScaffold(
     val cookingRecipe = ui.cookingRecipeId?.let { id -> snapshot.recipes.find { it.id == id } }
     val selectedRecipe = ui.selectedRecipeId?.let { id -> snapshot.recipes.find { it.id == id } }
 
-    // Full-screen Hands-Free Cooking Mode takes over when active
+    // 1. Full-screen Hands-Free Pro Cooking Mode
     if (cookingRecipe != null) {
         val pricesMap = remember(snapshot.prices) { snapshot.prices.associateBy { it.name.lowercase() } }
         val breakdown = remember(cookingRecipe, ui.cookingPeople, ui.cookingMeals, pricesMap) {
@@ -109,6 +128,16 @@ private fun KruaRootScaffold(
         return
     }
 
+    // 2. Full-screen Create / Edit Recipe Editor
+    if (ui.isCreatingNewRecipe || ui.editingRecipe != null) {
+        RecipeEditorScreen(
+            existingRecipe = ui.editingRecipe,
+            onBack = { vm.closeRecipeEditor() },
+            onSave = { saved -> vm.saveCustomOrEditedRecipe(saved) }
+        )
+        return
+    }
+
     val pendingMarketCount = remember(snapshot.shopping) {
         snapshot.shopping.count { !it.isChecked && !it.isPantryAvailable }
     }
@@ -125,6 +154,7 @@ private fun KruaRootScaffold(
                 snapshot = snapshot,
                 defaultPeople = ui.defaultPeople,
                 onBack = { vm.closeRecipeDetail() },
+                onEditRecipe = { vm.openEditRecipe(selectedRecipe) },
                 onToggleFavorite = { vm.toggleFavorite(selectedRecipe.id) },
                 onUpdatePhoto = { uri -> vm.saveRecipePhotoFromUri(selectedRecipe.id, uri) },
                 onAddToMarket = { breakdown -> vm.addScaledRecipeToMarket(breakdown) },
@@ -143,18 +173,28 @@ private fun KruaRootScaffold(
                     ui = ui,
                     onOpenRecipe = { vm.openRecipe(it) },
                     onNavigateTab = { vm.selectTab(it) },
+                    onOpenAiImport = { vm.openAiImport() },
+                    onOpenWeeklyPlanner = { vm.openMarketSubTab(1) },
+                    onOpenFridge = { vm.openMarketSubTab(2) },
+                    onCookExpiringFridge = { vm.cookWithExpiringFridgeItems() },
+                    onCreateNewRecipe = { vm.openCreateRecipe() },
                     onDownloadUpdate = { vm.downloadAndInstallUpdate() }
                 )
                 KruaTab.RECIPES -> RecipesCatalogScreen(
                     snapshot = snapshot,
                     defaultPeople = ui.defaultPeople,
                     onOpenRecipe = { vm.openRecipe(it) },
-                    onToggleFavorite = { vm.toggleFavorite(it) }
+                    onToggleFavorite = { vm.toggleFavorite(it) },
+                    onCreateNewRecipe = { vm.openCreateRecipe() }
                 )
                 KruaTab.AI_CHEF -> AiChefScreen(
                     ui = ui,
                     snapshot = snapshot,
+                    onSetSubMode = { vm.setAiChefSubMode(it) },
                     onAskRecipe = { p, ppl, ml, budget, diet -> vm.askAiForRecipe(p, ppl, ml, budget, diet) },
+                    onImportDraftChange = { vm.updateSharedImportDraft(it) },
+                    onImportUrlOrText = { vm.importRecipeFromUrlOrText(it) },
+                    onScanRecipePhoto = { vm.scanRecipeFromPhotoUri(it) },
                     onSaveGeneratedRecipe = { vm.saveAiGeneratedRecipe(it) },
                     onAddGeneratedToMarket = { vm.addScaledRecipeToMarket(it) },
                     onPickPantryPhoto = { vm.setPantryPhotoUri(it) },
@@ -164,6 +204,11 @@ private fun KruaRootScaffold(
                 )
                 KruaTab.MARKET -> MarketPantryScreen(
                     snapshot = snapshot,
+                    activeSubTab = ui.marketSubTab,
+                    defaultPeople = ui.defaultPeople,
+                    plannerBusy = ui.plannerBusy,
+                    onSetSubTab = { vm.setMarketSubTab(it) },
+                    onOpenRecipe = { vm.openRecipe(it) },
                     onToggleChecked = { vm.toggleShoppingChecked(it) },
                     onUpdateActualPrice = { id, p -> vm.updateActualPrice(id, p) },
                     onDeleteShopping = { vm.deleteShoppingItem(it) },
@@ -172,7 +217,15 @@ private fun KruaRootScaffold(
                     onClearAll = { vm.clearAllShopping() },
                     onTogglePantry = { vm.togglePantry(it) },
                     onUpdateMasterPrice = { item, p -> vm.updateMasterPrice(item, p) },
-                    buildShareText = { vm.buildLineChecklistText() }
+                    buildShareText = { vm.buildLineChecklistText() },
+                    onAssignMealPlan = { d, s, r, srv -> vm.assignMealPlan(d, s, r, srv) },
+                    onRemoveMealPlan = { vm.removeMealPlan(it) },
+                    onClearMealPlans = { vm.clearWeeklyMealPlan() },
+                    onAiPlanWholeWeek = { vm.aiPlanWholeWeek(it) },
+                    onSendWeeklyPlanToMarket = { vm.sendWeeklyPlanToMarket() },
+                    onAddFridgeItem = { n, q, u, z, d, nt -> vm.addFridgeItem(n, q, u, z, d, nt) },
+                    onDeleteFridgeItem = { vm.deleteFridgeItem(it) },
+                    onCookExpiringFridge = { vm.cookWithExpiringFridgeItems() }
                 )
                 KruaTab.SETTINGS -> KruaSettingsScreen(
                     ui = ui,
@@ -181,6 +234,8 @@ private fun KruaRootScaffold(
                     onTestApiKey = { vm.testGeminiConnection(it) },
                     onSetThemeMode = { vm.setThemeMode(it) },
                     onSetDefaultPeople = { vm.setDefaultPeople(it) },
+                    onExportBackup = { vm.exportBackupToUri(it) },
+                    onImportBackup = { vm.importBackupFromUri(it) },
                     onCheckUpdates = { vm.checkForUpdates(silent = false) },
                     onDownloadUpdate = { vm.downloadAndInstallUpdate() }
                 )
@@ -215,14 +270,10 @@ private fun KruaRootScaffold(
             title = { Text("ออกจาก KruaAI?") },
             text = { Text("ต้องการปิดแอพครัวเอไอตอนนี้ใช่ไหมครับ?") },
             confirmButton = {
-                Button(onClick = { showExitDialog = false; onConfirmExit() }) {
-                    Text("ออกเลย")
-                }
+                Button(onClick = { showExitDialog = false; onConfirmExit() }) { Text("ออกเลย") }
             },
             dismissButton = {
-                TextButton(onClick = { showExitDialog = false }) {
-                    Text("อยู่ต่อ")
-                }
+                TextButton(onClick = { showExitDialog = false }) { Text("อยู่ต่อ") }
             }
         )
     }
@@ -252,7 +303,7 @@ private fun FloatingPillNavBar(
         ) {
             val items: List<Triple<KruaTab, ImageVector, Int>> = listOf(
                 Triple(KruaTab.HOME, Icons.Rounded.Home, 0),
-                Triple(KruaTab.RECIPES, Icons.Rounded.MenuBook, 0),
+                Triple(KruaTab.RECIPES, Icons.AutoMirrored.Rounded.MenuBook, 0),
                 Triple(KruaTab.AI_CHEF, Icons.Rounded.AutoAwesome, 0),
                 Triple(KruaTab.MARKET, Icons.Rounded.ShoppingBasket, marketBadgeCount),
                 Triple(KruaTab.SETTINGS, Icons.Rounded.Tune, 0)

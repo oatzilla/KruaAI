@@ -80,7 +80,12 @@ data class Recipe(
     val cookMinutes: Int = 15,
     val spiceLevel: Int = 1, // 0..3
     val caloriesPerServing: Int = 450,
+    val proteinG: Int = 0,   // 0 = auto-estimated from category/calories
+    val carbsG: Int = 0,
+    val fatG: Int = 0,
+    val sodiumMg: Int = 0,
     val source: RecipeSource = RecipeSource.BUILTIN,
+    val sourceUrl: String = "",
     val isFavorite: Boolean = false,
     val photoKey: String = "dish_thai_stirfry", // drawable resource name
     val customPhotoPath: String? = null,
@@ -91,6 +96,62 @@ data class Recipe(
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val totalMinutes: Int get() = prepMinutes + cookMinutes
+
+    fun effectiveMacros(): NutritionMacros {
+        if (proteinG > 0 || carbsG > 0 || fatG > 0) {
+            return NutritionMacros(caloriesPerServing, proteinG, carbsG, fatG, sodiumMg.coerceAtLeast(350))
+        }
+        val cal = caloriesPerServing.coerceAtLeast(150)
+        return when (category) {
+            DishCategory.NOODLE_RICE -> NutritionMacros(cal, (cal * 0.18 / 4).toInt(), (cal * 0.54 / 4).toInt(), (cal * 0.28 / 9).toInt(), 920)
+            DishCategory.CURRY -> NutritionMacros(cal, (cal * 0.22 / 4).toInt(), (cal * 0.26 / 4).toInt(), (cal * 0.52 / 9).toInt(), 980)
+            DishCategory.SALAD_ISAN -> NutritionMacros(cal, (cal * 0.30 / 4).toInt(), (cal * 0.36 / 4).toInt(), (cal * 0.34 / 9).toInt(), 860)
+            DishCategory.SOUP_BOIL -> NutritionMacros(cal, (cal * 0.32 / 4).toInt(), (cal * 0.30 / 4).toInt(), (cal * 0.38 / 9).toInt(), 1050)
+            DishCategory.GRILL_FRY -> NutritionMacros(cal, (cal * 0.34 / 4).toInt(), (cal * 0.18 / 4).toInt(), (cal * 0.48 / 9).toInt(), 780)
+            else -> NutritionMacros(cal, (cal * 0.26 / 4).toInt(), (cal * 0.34 / 4).toInt(), (cal * 0.40 / 9).toInt(), 890)
+        }
+    }
+}
+
+data class NutritionMacros(
+    val calories: Int,
+    val proteinG: Int,
+    val carbsG: Int,
+    val fatG: Int,
+    val sodiumMg: Int
+)
+
+enum class MealSlot(val labelTh: String, val emoji: String, val sortOrder: Int) {
+    BREAKFAST("มื้อเช้า", "☀️", 1),
+    LUNCH("มื้อกลางวัน", "🌤️", 2),
+    DINNER("มื้อเย็น", "🌙", 3)
+}
+
+data class MealPlanEntry(
+    val id: String,
+    val dayOfWeek: Int, // 1 = จันทร์ .. 7 = อาทิตย์
+    val mealSlot: MealSlot,
+    val recipeId: String,
+    val recipeTitle: String,
+    val servings: Int = 2,
+    val notes: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class FridgeItem(
+    val id: String,
+    val name: String,
+    val quantity: Double = 1.0,
+    val unit: String = "แพ็ค",
+    val marketZone: MarketZone = MarketZone.VEG_HERB,
+    val expiresAt: Long, // epoch millis
+    val notes: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    fun daysUntilExpiry(nowMillis: Long = System.currentTimeMillis()): Int {
+        val diff = expiresAt - nowMillis
+        return kotlin.math.floor(diff / 86_400_000.0).toInt()
+    }
 }
 
 data class IngredientPriceItem(
@@ -162,10 +223,34 @@ data class KruaSnapshot(
     val recipes: List<Recipe> = emptyList(),
     val prices: List<IngredientPriceItem> = emptyList(),
     val shopping: List<ShoppingItem> = emptyList(),
-    val cookLogs: List<CookLog> = emptyList()
+    val cookLogs: List<CookLog> = emptyList(),
+    val mealPlans: List<MealPlanEntry> = emptyList(),
+    val fridgeItems: List<FridgeItem> = emptyList()
 )
 
 object KruaFormat {
+    fun dayOfWeekThai(day: Int): String = when (day) {
+        1 -> "จันทร์"
+        2 -> "อังคาร"
+        3 -> "พุธ"
+        4 -> "พฤหัสบดี"
+        5 -> "ศุกร์"
+        6 -> "เสาร์"
+        else -> "อาทิตย์"
+    }
+
+    fun todayIsoDayOfWeek(): Int {
+        val cal = Calendar.getInstance()
+        return when (cal.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.MONDAY -> 1
+            Calendar.TUESDAY -> 2
+            Calendar.WEDNESDAY -> 3
+            Calendar.THURSDAY -> 4
+            Calendar.FRIDAY -> 5
+            Calendar.SATURDAY -> 6
+            else -> 7
+        }
+    }
     fun formatThb(amount: Double): String {
         val nf = NumberFormat.getNumberInstance(Locale.US).apply {
             maximumFractionDigits = if (amount % 1.0 == 0.0) 0 else 1
